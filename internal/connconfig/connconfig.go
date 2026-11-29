@@ -257,7 +257,57 @@ func Clean(raw []byte) (map[string]any, error) {
 		}
 		config[k] = b
 	}
+
+	if params["Metadata"] != nil {
+		md, err := CleanMetadata(params["Metadata"])
+		if err != nil {
+			return nil, err
+		}
+		if len(md) > 0 {
+			config["Metadata"] = md
+		}
+	}
 	return config, nil
+}
+
+// maxMetadataBytes is ergo's limit on a metadata key and value together.
+const maxMetadataBytes = 350
+
+var metadataKeyRe = regexp.MustCompile(`^[a-z0-9_./-]+$`)
+
+// CleanMetadata checks our own IRCv3 metadata (liercd sets it on every
+// connect): an object of text values under keys ergo accepts, each key and
+// value within ergo's 350 bytes, and an avatar an https URL.
+func CleanMetadata(v any) (map[string]any, error) {
+	in, ok := v.(map[string]any)
+	if !ok {
+		return nil, errors.New("Metadata must be an object")
+	}
+	out := make(map[string]any, len(in))
+	for k, raw := range in {
+		if !metadataKeyRe.MatchString(k) {
+			return nil, errors.New("Invalid metadata key")
+		}
+		value, ok := raw.(string)
+		if !ok {
+			return nil, errors.New("Metadata values must be text")
+		}
+		// liercd sends it in a raw line on every connect
+		if controlRe.MatchString(value) {
+			return nil, errors.New("Metadata values can't contain control characters")
+		}
+		if len(k)+len(value) > maxMetadataBytes {
+			if k == "avatar" {
+				return nil, errors.New("Avatar is too long")
+			}
+			return nil, errors.New("Metadata value is too long")
+		}
+		if k == "avatar" && !strings.HasPrefix(value, "https://") {
+			return nil, errors.New("Avatar must be an https URL")
+		}
+		out[k] = value
+	}
+	return out, nil
 }
 
 // BlockedIP reports whether liercd must not connect to ip: whether

@@ -2810,6 +2810,27 @@
          "error" : "Host is required",
          "input" : "{}",
          "name" : "input empty object"
+      },
+      {
+         "input" : "{\"Host\":\"ergo\",\"Port\":6667,\"Nick\":\"lee\",\"Metadata\":{\"avatar\":\"https://relaychat.party/img/x.png\"}}",
+         "name" : "Metadata avatar kept",
+         "want" : {
+            "Channels" : [],
+            "Highlight" : [],
+            "Host" : "ergo",
+            "Metadata" : {
+               "avatar" : "https://relaychat.party/img/x.png"
+            },
+            "Nick" : "lee",
+            "Port" : 6667,
+            "SASL" : false,
+            "Ssl" : false
+         }
+      },
+      {
+         "error" : "Avatar must be an https URL",
+         "input" : "{\"Host\":\"ergo\",\"Port\":6667,\"Nick\":\"lee\",\"Metadata\":{\"avatar\":\"ftp://x\"}}",
+         "name" : "Metadata avatar not https"
       }
    ],
    "exempt" : [

@@ -306,3 +306,35 @@ func TestCleanNames(t *testing.T) {
 		t.Errorf("control: %v", err)
 	}
 }
+
+func TestCleanMetadata(t *testing.T) {
+	long := "https://relaychat.party/img/" + strings.Repeat("x", 350-len("avatar")-len("https://relaychat.party/img/"))
+	for _, tc := range []struct {
+		name string
+		in   any
+		want map[string]any
+		err  string
+	}{
+		{"avatar", map[string]any{"avatar": "https://relaychat.party/img/x.png"}, map[string]any{"avatar": "https://relaychat.party/img/x.png"}, ""},
+		{"empty", map[string]any{}, map[string]any{}, ""},
+		{"not an object", []any{}, nil, "Metadata must be an object"},
+		{"bad key", map[string]any{"Avatar": "https://x"}, nil, "Invalid metadata key"},
+		{"not text", map[string]any{"avatar": json.Number("1")}, nil, "Metadata values must be text"},
+		{"not https", map[string]any{"avatar": "http://x"}, nil, "Avatar must be an https URL"},
+		{"350 bytes", map[string]any{"avatar": long}, map[string]any{"avatar": long}, ""},
+		{"351 bytes", map[string]any{"avatar": long + "x"}, nil, "Avatar is too long"},
+		{"line break", map[string]any{"avatar": "https://x/\r\nQUIT"}, nil, "Metadata values can't contain control characters"},
+		{"other key too long", map[string]any{"pronouns": strings.Repeat("x", 343)}, nil, "Metadata value is too long"},
+	} {
+		got, err := CleanMetadata(tc.in)
+		if tc.err != "" {
+			if err == nil || err.Error() != tc.err {
+				t.Errorf("%s: %v, %v; want error %q", tc.name, got, err, tc.err)
+			}
+			continue
+		}
+		if err != nil || !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: %v, %v; want %v", tc.name, got, err, tc.want)
+		}
+	}
+}
