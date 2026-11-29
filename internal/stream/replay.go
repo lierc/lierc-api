@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,6 +26,7 @@ const (
 	rplTopicTime     = "333"
 	rplNamReply      = "353"
 	rplEndOfNames    = "366"
+	rplKeyValue      = "761" // IRCv3 metadata
 )
 
 // status is the part of liercd's GET /:id/status the stream reads, with
@@ -43,6 +46,8 @@ type status struct {
 	Isupport   []string
 	CapsAcked  []string
 	Channels   []channel
+	// IRCv3 metadata (avatars) by target, a nick or a channel
+	Metadata map[string]map[string]string
 }
 
 type channel struct {
@@ -192,6 +197,16 @@ func (s *Server) replay(ctx context.Context, st *stream, conns []db.Connection) 
 		for _, ch := range stat.Channels {
 			if ch.Mode != "" {
 				emit(stat.Id, liercdPrefix, rplChannelModeIs, stat.Nick, ch.Name, ch.Mode)
+			}
+		}
+	}
+
+	// Metadata, as a server's 761s on JOIN: targets, then keys, in order
+	for _, stat := range registered {
+		for _, target := range slices.Sorted(maps.Keys(stat.Metadata)) {
+			keys := stat.Metadata[target]
+			for _, key := range slices.Sorted(maps.Keys(keys)) {
+				emit(stat.Id, liercdPrefix, rplKeyValue, stat.Nick, target, key, "*", keys[key])
 			}
 		}
 	}

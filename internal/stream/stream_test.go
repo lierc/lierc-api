@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"regexp"
 	"runtime"
 	"strings"
@@ -574,6 +575,7 @@ var stepOf = map[string]int{
 	"332":  3, "333": 3,
 	"353": 4, "366": 4,
 	"324": 5,
+	"761": 6,
 }
 
 func TestReplayOrder(t *testing.T) {
@@ -1515,4 +1517,46 @@ func TestStatsUserZero(t *testing.T) {
 	if string(body) != "[]" {
 		t.Errorf("stats for user 0 = %s, want []", body)
 	}
+}
+
+// A connection's metadata (avatars) comes after its modes as 761s, the
+// way a server sends it on JOIN: targets, then keys, in order. NAMES
+// entries with user@host pass through as they are.
+func TestReplayMetadata(t *testing.T) {
+	e := setup(t)
+	u := e.addUser("alice")
+	e.addConn("c1", u, `{"Host":"irc.one"}`)
+	e.fake.Respond("GET", "/c1/status", 200, statusJSON("c1", "me1", true, true, `,
+		"Channels":[{"Name":"#a","Mode":"+n","Topic":{"Topic":"","User":"","Time":0},"Nicks":["@me1!m@h","josh!j@h"]}],
+		"Metadata":{"josh":{"avatar":"https://a/j.png"},"#a":{"url":"https://x","avatar":"https://a/c.png"}}`))
+	e.addConn("c2", u, `{"Host":"irc.two"}`)
+	e.fake.Respond("GET", "/c2/status", 200, statusJSON("c2", "me2", false, true, `,"Metadata":{"x":{"avatar":"https://a/x.png"}}`))
+	e.addConn("c3", u, `{"Host":"irc.three"}`)
+	e.fake.Respond("GET", "/c3/status", 200, statusJSON("c3", "me3", true, true, `,"Metadata":null`))
+
+	c := e.open(u)
+	evs := e.replayEvents(c)[1:]
+	var got []string
+	last := 0
+	for _, ev := range evs {
+		m, line := decodeIRC(t, ev)
+		step, ok := stepOf[m.Message.Command]
+		if !ok || step < last {
+			t.Errorf("event out of step order: %s", line)
+		}
+		last = step
+		if m.Message.Command == "761" || m.Message.Command == "353" {
+			got = append(got, line)
+		}
+	}
+	want := []string{
+		`"c1" "liercd" 353 ["me1","=","#a","@me1!m@h josh!j@h"]`,
+		`"c1" "liercd" 761 ["me1","#a","avatar","*","https://a/c.png"]`,
+		`"c1" "liercd" 761 ["me1","#a","url","*","https://x"]`,
+		`"c1" "liercd" 761 ["me1","josh","avatar","*","https://a/j.png"]`,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	c.checkErr()
 }
