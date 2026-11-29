@@ -140,6 +140,12 @@ func (a *api) send(w http.ResponseWriter, r *http.Request, user, id string) {
 		respond.Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	// liercd's 409 is "not connected yet": passed on as such, so the UI
+	// can tell it from a refused line
+	if res.Status == http.StatusConflict {
+		respond.Error(w, http.StatusConflict, string(trimNL(res.Body)))
+		return
+	}
 	if res.Status != http.StatusOK {
 		failed(w, "send", &connections.UserError{Msg: string(trimNL(res.Body))})
 		return

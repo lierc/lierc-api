@@ -96,8 +96,12 @@ func TestSendRoute(t *testing.T) {
 	if last := calls[len(calls)-1]; last.Path != "/c1/raw" || last.Body != "PRIVMSG #a :hi" {
 		t.Errorf("liercd got %+v", last)
 	}
-	e.fake.Respond("POST", "/c1/raw", 409, "not registered")
-	e.sendWant("POST", "/connection/c1", a, "PRIVMSG #a :hi", 400, `{"status":"error","error":"not registered"}`)
+	// not connected: the UI tells it from other refusals (an avatar is
+	// then saved through the API instead)
+	e.fake.Respond("POST", "/c1/raw", 409, "Not connected yet, try again in a moment\n")
+	e.sendWant("POST", "/connection/c1", a, "PRIVMSG #a :hi", 409, `{"status":"error","error":"Not connected yet, try again in a moment"}`)
+	e.fake.Respond("POST", "/c1/raw", 400, "bad line")
+	e.sendWant("POST", "/connection/c1", a, "PRIVMSG #a :hi", 400, `{"status":"error","error":"bad line"}`)
 }
 
 func TestConnectionsCrossSite(t *testing.T) {

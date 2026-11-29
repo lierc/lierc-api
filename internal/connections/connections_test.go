@@ -469,3 +469,84 @@ func TestCreateDefault(t *testing.T) {
 		t.Errorf("said %v", h.said)
 	}
 }
+
+func createBody(t *testing.T, h *harness) map[string]any {
+	t.Helper()
+	calls := h.fake.Calls()
+	for i := len(calls) - 1; i >= 0; i-- {
+		if calls[i].Path == "/c1/create" {
+			var cfg map[string]any
+			if err := json.Unmarshal([]byte(calls[i].Body), &cfg); err != nil {
+				t.Fatal(err)
+			}
+			return cfg
+		}
+	}
+	t.Fatal("no create")
+	return nil
+}
+
+// An edit keeps the saved Metadata (set by liercd on the server's 761),
+// whatever the request says.
+func TestEditKeepsMetadata(t *testing.T) {
+	h, a := setup(t)
+	testenv.AddConnection(t, h.d, "c1", a, `{"Host":"irc.example","Port":6667,"Nick":"me","Channels":["#a"],"Metadata":{"avatar":"https://a/1.png"}}`)
+	if err := h.s.Edit(context.Background(), a, "c1", []byte(`{"Host":"irc.example","Port":6667,"Nick":"me","Alias":"Net","Metadata":{"avatar":"https://a/other.png"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, _ := h.row("c1"); fmt.Sprint(cfg["Metadata"]) != "map[avatar:https://a/1.png]" || cfg["Alias"] != "Net" {
+		t.Errorf("alias edit: cfg %v", cfg)
+	}
+	h.fake.Respond("POST", "/c1/destroy", 200, "ok")
+	if err := h.s.Edit(context.Background(), a, "c1", []byte(`{"Host":"irc.other","Port":6667,"Nick":"me"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, _ := h.row("c1"); fmt.Sprint(cfg["Metadata"]) != "map[avatar:https://a/1.png]" {
+		t.Errorf("reconnecting edit: cfg %v", cfg)
+	}
+	if md := createBody(t, h)["Metadata"]; fmt.Sprint(md) != "map[avatar:https://a/1.png]" {
+		t.Errorf("created with %v", md)
+	}
+}
+
+// Saving an avatar for a disconnected network changes only Metadata,
+// then recreates the connection so liercd connects with it.
+func TestSaveMetadataRecreates(t *testing.T) {
+	h, a := setup(t)
+	testenv.AddConnection(t, h.d, "c1", a, `{"Host":"irc.example","Port":6667,"Nick":"me","Channels":["#a"],"Alias":"Net","Highlight":["x"]}`)
+	h.fake.Respond("POST", "/c1/destroy", 200, "ok")
+	if err := h.s.Save(context.Background(), a, "c1", []byte(`{"Metadata":{"avatar":"https://a/2.png"},"Alias":"ignored"}`)); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := h.row("c1")
+	if fmt.Sprint(cfg["Metadata"]) != "map[avatar:https://a/2.png]" || cfg["Alias"] != "Net" || fmt.Sprint(cfg["Highlight"]) != "[x]" || fmt.Sprint(cfg["Channels"]) != "[#a]" {
+		t.Errorf("cfg %v", cfg)
+	}
+	if fmt.Sprint(h.calls()) != "[POST /c1/destroy POST /c1/create]" || fmt.Sprint(h.said) != "[update c1]" {
+		t.Errorf("calls %v said %v", h.calls(), h.said)
+	}
+	if md := createBody(t, h)["Metadata"]; fmt.Sprint(md) != "map[avatar:https://a/2.png]" {
+		t.Errorf("created with %v", md)
+	}
+}
+
+func TestSaveMetadataRemoves(t *testing.T) {
+	h, a := setup(t)
+	testenv.AddConnection(t, h.d, "c1", a, `{"Host":"irc.example","Port":6667,"Nick":"me","Metadata":{"avatar":"https://a/1.png"}}`)
+	h.fake.Respond("POST", "/c1/destroy", 200, "ok")
+	if err := h.s.Save(context.Background(), a, "c1", []byte(`{"Metadata":{}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, _ := h.row("c1"); cfg["Metadata"] != nil {
+		t.Errorf("cfg %v", cfg)
+	}
+}
+
+func TestSaveMetadataInvalid(t *testing.T) {
+	h, a := setup(t)
+	testenv.AddConnection(t, h.d, "c1", a, `{"Host":"irc.example","Port":6667,"Nick":"me"}`)
+	userMsg(t, h.s.Save(context.Background(), a, "c1", []byte(`{"Metadata":{"avatar":"http://x"}}`)), "Avatar must be an https URL")
+	if len(h.fake.Calls()) != 0 {
+		t.Errorf("calls %v", h.calls())
+	}
+}

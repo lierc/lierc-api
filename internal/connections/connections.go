@@ -216,6 +216,13 @@ func (s *Service) edited(ctx context.Context, id string, raw []byte, saved map[s
 	} else {
 		config["Channels"] = []any{}
 	}
+	// our metadata (the avatar) is saved by liercd when the server accepts
+	// it, or by Save for a disconnected network; an edit keeps it
+	if md, ok := saved["Metadata"]; ok {
+		config["Metadata"] = md
+	} else {
+		delete(config, "Metadata")
+	}
 	return config, nil
 }
 
@@ -245,12 +252,8 @@ func (s *Service) Edit(ctx context.Context, user, id string, raw []byte) error {
 			return body, nil
 		}
 		reconnect = true
-		res, err := s.liercd(ctx, id+"/destroy", nil)
-		if err != nil {
+		if err := s.destroy(ctx, id); err != nil {
 			return nil, err
-		}
-		if res.Status != http.StatusOK && res.Status != http.StatusNotFound {
-			return nil, userError(string(res.Body))
 		}
 		return body, nil
 	})
@@ -261,13 +264,76 @@ func (s *Service) Edit(ctx context.Context, user, id string, raw []byte) error {
 		return errInvalid
 	}
 	if reconnect {
-		res, err := s.liercd(ctx, id+"/create", body)
-		if err != nil {
+		if err := s.create(ctx, id, body); err != nil {
 			return err
 		}
-		if res.Status != http.StatusOK {
-			return userError(string(res.Body))
+	}
+	return s.updated(ctx, user, id)
+}
+
+// destroy destroys id in liercd; one liercd doesn't have (404) is fine.
+// Edits call it with the row locked, so a merge meanwhile lands on top.
+func (s *Service) destroy(ctx context.Context, id string) error {
+	res, err := s.liercd(ctx, id+"/destroy", nil)
+	if err != nil {
+		return err
+	}
+	if res.Status != http.StatusOK && res.Status != http.StatusNotFound {
+		return userError(string(res.Body))
+	}
+	return nil
+}
+
+// create creates id in liercd with the config body.
+func (s *Service) create(ctx context.Context, id string, body []byte) error {
+	res, err := s.liercd(ctx, id+"/create", body)
+	if err != nil {
+		return err
+	}
+	if res.Status != http.StatusOK {
+		return userError(string(res.Body))
+	}
+	return nil
+}
+
+// saveMetadata saves our metadata (the avatar) for a network that isn't
+// connected: liercd refused the METADATA line (409), so the server can't
+// confirm it. Only Metadata changes (an empty one removes it); then the
+// connection is recreated, so liercd connects with it and sets it.
+func (s *Service) saveMetadata(ctx context.Context, user, id string, v any) error {
+	md, err := connconfig.CleanMetadata(v)
+	if err != nil {
+		return userError(err.Error())
+	}
+	ctx, cancel := detached(ctx)
+	defer cancel()
+	var body []byte
+	found, err := s.DB.EditConfig(ctx, id, func(stored []byte) ([]byte, error) {
+		config, err := object(stored)
+		if err != nil {
+			return nil, err
 		}
+		if len(md) > 0 {
+			config["Metadata"] = md
+		} else {
+			delete(config, "Metadata")
+		}
+		if body, err = respond.Marshal(config); err != nil {
+			return nil, err
+		}
+		if err := s.destroy(ctx, id); err != nil {
+			return nil, err
+		}
+		return body, nil
+	})
+	if err != nil {
+		return err
+	}
+	if !found {
+		return errInvalid
+	}
+	if err := s.create(ctx, id, body); err != nil {
+		return err
 	}
 	return s.updated(ctx, user, id)
 }
@@ -291,6 +357,9 @@ func (s *Service) Save(ctx context.Context, user, id string, raw []byte) error {
 	params, err := object(raw)
 	if err != nil {
 		return err
+	}
+	if md, ok := params["Metadata"]; ok {
+		return s.saveMetadata(ctx, user, id, md)
 	}
 	names, err := connconfig.CleanNames(params)
 	if err != nil {
