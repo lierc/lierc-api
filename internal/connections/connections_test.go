@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lierc/lierc-api/internal/connconfig"
 	"github.com/lierc/lierc-api/internal/db"
 	"github.com/lierc/lierc-api/internal/liercd"
 	"github.com/lierc/lierc-api/internal/testenv"
@@ -182,19 +183,6 @@ func TestCreateLimit(t *testing.T) {
 	userMsg(t, err, "You can have at most 5 connections")
 }
 
-func TestEditAliasOnly(t *testing.T) {
-	h, a := setup(t)
-	testenv.AddConnection(t, h.d, "c1", a, `{"Host":"irc.example","Port":6667,"Nick":"me","Channels":["#a"]}`)
-	err := h.s.Edit(context.Background(), a, "c1", []byte(`{"Host":"irc.example","Port":6667,"Nick":"me","Alias":"Net"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg, _ := h.row("c1")
-	if cfg["Alias"] != "Net" || fmt.Sprint(cfg["Channels"]) != "[#a]" || len(h.fake.Calls()) != 0 || fmt.Sprint(h.said) != "[update c1]" || h.notes != 1 {
-		t.Errorf("cfg %v calls %v said %v notes %d", cfg, h.calls(), h.said, h.notes)
-	}
-}
-
 func TestEditReconnects(t *testing.T) {
 	h, a := setup(t)
 	testenv.AddConnection(t, h.d, "c1", a, `{"Host":"irc.example","Port":6667,"Nick":"me","Channels":["#a"]}`)
@@ -314,6 +302,59 @@ func TestSave(t *testing.T) {
 		t.Errorf("said %v notes %d calls %v", h.said, h.notes, h.calls())
 	}
 	userMsg(t, h.s.Save(context.Background(), a, "c1", []byte(`"x"`)), "Invalid connection settings")
+}
+
+// Save & Reconnect reconnects even when nothing liercd connects with
+// changed.
+func TestEditAlwaysReconnects(t *testing.T) {
+	h, a := setup(t)
+	testenv.AddConnection(t, h.d, "c1", a, `{"Host":"irc.example","Port":6667,"Nick":"me","Channels":["#a"]}`)
+	h.fake.Respond("POST", "/c1/destroy", 200, "ok")
+	if err := h.s.Edit(context.Background(), a, "c1", []byte(`{"Host":"irc.example","Port":6667,"Nick":"me","Alias":"Net"}`)); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := h.row("c1")
+	if fmt.Sprint(h.calls()) != "[POST /c1/destroy POST /c1/create]" || cfg["Alias"] != "Net" || fmt.Sprint(cfg["Channels"]) != "[#a]" {
+		t.Errorf("calls %v cfg %v", h.calls(), cfg)
+	}
+}
+
+// Save with the whole form saves every field, server ones included,
+// without touching liercd; channels, metadata and an absent nick are kept.
+func TestSaveAllFields(t *testing.T) {
+	h, a := setup(t)
+	testenv.AddConnection(t, h.d, "c1", a, `{"Host":"irc.example","Port":6667,"Nick":"me","Channels":["#a"],"Metadata":{"avatar":"x"}}`)
+	err := h.s.Save(context.Background(), a, "c1", []byte(`{"Host":"irc.other","Port":6697,"Ssl":true,"User":"u","Pass":"p","Alias":"Net","Highlight":["hi"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := h.row("c1")
+	if cfg["Host"] != "irc.other" || fmt.Sprint(cfg["Port"]) != "6697" || cfg["Ssl"] != true || cfg["User"] != "u" || cfg["Pass"] != "p" ||
+		cfg["Alias"] != "Net" || fmt.Sprint(cfg["Highlight"]) != "[hi]" || cfg["Nick"] != "me" ||
+		fmt.Sprint(cfg["Channels"]) != "[#a]" || fmt.Sprint(cfg["Metadata"]) != "map[avatar:x]" {
+		t.Errorf("cfg %v", cfg)
+	}
+	if len(h.fake.Calls()) != 0 || fmt.Sprint(h.said) != "[update c1]" || h.notes != 1 {
+		t.Errorf("calls %v said %v notes %d", h.calls(), h.said, h.notes)
+	}
+}
+
+// Save checks an address only when it changed: a new one the host check
+// refuses isn't saved, and a saved one it would refuse now doesn't block
+// saving the rest.
+func TestSaveChecksChangedHost(t *testing.T) {
+	h, a := setup(t)
+	testenv.AddConnection(t, h.d, "c1", a, `{"Host":"irc.example","Port":6667,"Nick":"me","Channels":[]}`)
+	err := h.s.Save(context.Background(), a, "c1", []byte(`{"Host":"bad.example","Port":6667}`))
+	userMsg(t, err, "bad.example is a private address")
+	if cfg, _ := h.row("c1"); cfg["Host"] != "irc.example" {
+		t.Errorf("saved anyway: %v", cfg)
+	}
+	testenv.AddConnection(t, h.d, "c2", a, `{"Host":"bad.example","Port":6667,"Nick":"me","Channels":[]}`)
+	if err := h.s.Save(context.Background(), a, "c2", []byte(`{"Host":"BAD.example ","Port":6667,"Alias":"N"}`)); err != nil {
+		t.Errorf("unchanged host blocked the save: %v", err)
+	}
+	userMsg(t, h.s.Save(context.Background(), a, "c1", []byte(`{"Host":"irc.example","Port":0}`)), mustCleanErr(t, `{"Host":"irc.example","Port":0,"Nick":"me"}`))
 }
 
 func TestDelete(t *testing.T) {
@@ -549,4 +590,14 @@ func TestSaveMetadataInvalid(t *testing.T) {
 	if len(h.fake.Calls()) != 0 {
 		t.Errorf("calls %v", h.calls())
 	}
+}
+
+// mustCleanErr is the message Clean gives for raw, which must be refused.
+func mustCleanErr(t *testing.T, raw string) string {
+	t.Helper()
+	_, err := connconfig.Clean([]byte(raw))
+	if err == nil {
+		t.Fatalf("Clean accepted %s", raw)
+	}
+	return err.Error()
 }

@@ -188,7 +188,10 @@ func savedObject(raw []byte) map[string]any {
 // when a connection is created; after that, joining and leaving change
 // them. A request without a nick keeps the saved one, which isn't
 // re-checked, so an old nick today's rules refuse can't block an edit.
-func (s *Service) edited(ctx context.Context, id string, raw []byte, saved map[string]any) (map[string]any, error) {
+// The address is checked (CheckHost) when check is set or it differs from
+// the saved one, so a saved address that no longer resolves can't block
+// saving the rest.
+func (s *Service) edited(ctx context.Context, raw []byte, saved map[string]any, check bool) (map[string]any, error) {
 	params, err := object(raw)
 	if err != nil {
 		return nil, err
@@ -204,9 +207,14 @@ func (s *Service) edited(ctx context.Context, id string, raw []byte, saved map[s
 	if err != nil {
 		return nil, errInvalid
 	}
-	config, err := s.clean(ctx, rebuilt)
+	config, err := connconfig.Clean(rebuilt)
 	if err != nil {
-		return nil, err
+		return nil, userError(err.Error())
+	}
+	if check || !sameAddress(saved, config) {
+		if err := s.CheckHost(ctx, config["Host"].(string), config["Port"].(int)); err != nil {
+			return nil, userError(err.Error())
+		}
 	}
 	if keep {
 		config["Nick"] = nick
@@ -226,10 +234,18 @@ func (s *Service) edited(ctx context.Context, id string, raw []byte, saved map[s
 	return config, nil
 }
 
-// Edit changes a connection's settings. Everything is
-// checked before the running connection is touched. If nothing liercd
-// connects with changed, the settings are just saved; otherwise liercd
-// destroys and recreates it, and the row stays put meanwhile, so the
+// sameAddress is whether two configs have the same host and port.
+func sameAddress(a, b map[string]any) bool {
+	addr := func(c map[string]any) string {
+		return serverKey(map[string]any{"Host": c["Host"], "Port": c["Port"]})
+	}
+	return addr(a) == addr(b)
+}
+
+// Edit changes a connection's settings and reconnects it (Save &
+// Reconnect). Everything is checked before the running connection is
+// touched. liercd destroys and recreates it, even when nothing it
+// connects with changed, and the row stays put meanwhile, so the
 // stream always finds its owner. The row is locked from the read of the
 // saved settings to the write, liercd's destroy included, so a channel
 // liercd joins meanwhile (MergeConfig) lands on top instead of being
@@ -238,20 +254,14 @@ func (s *Service) Edit(ctx context.Context, user, id string, raw []byte) error {
 	ctx, cancel := detached(ctx)
 	defer cancel()
 	var body []byte
-	reconnect := false
 	found, err := s.DB.EditConfig(ctx, id, func(stored []byte) ([]byte, error) {
-		saved := savedObject(stored)
-		config, err := s.edited(ctx, id, raw, saved)
+		config, err := s.edited(ctx, raw, savedObject(stored), true)
 		if err != nil {
 			return nil, err
 		}
 		if body, err = respond.Marshal(config); err != nil {
 			return nil, err
 		}
-		if len(saved) > 0 && serverKey(saved) == serverKey(config) {
-			return body, nil
-		}
-		reconnect = true
 		if err := s.destroy(ctx, id); err != nil {
 			return nil, err
 		}
@@ -263,10 +273,8 @@ func (s *Service) Edit(ctx context.Context, user, id string, raw []byte) error {
 	if !found {
 		return errInvalid
 	}
-	if reconnect {
-		if err := s.create(ctx, id, body); err != nil {
-			return err
-		}
+	if err := s.create(ctx, id, body); err != nil {
+		return err
 	}
 	return s.updated(ctx, user, id)
 }
@@ -347,10 +355,14 @@ func (s *Service) updated(ctx context.Context, user, id string) error {
 	return nil
 }
 
-// Save changes a connection's highlight words and alias, which don't need
-// a reconnect. The rest of the saved config is kept as
-// it is: it's what liercd is running, and an old value or a DNS failure
-// can't block this.
+// Save saves a connection's settings without reconnecting it (Save):
+// liercd keeps running with the ones it has, and server settings take
+// effect when it next creates the connection (Save & Reconnect, or a
+// liercd restart). A body with Host is the whole form, checked as Edit
+// checks it, except that an unchanged address isn't checked again. One
+// without is just the highlight words and alias (from a page loaded
+// before Save took the whole form), and the rest of the saved config is
+// kept as it is; one with Metadata is the avatar (saveMetadata).
 func (s *Service) Save(ctx context.Context, user, id string, raw []byte) error {
 	ctx, cancel := detached(ctx)
 	defer cancel()
@@ -360,6 +372,9 @@ func (s *Service) Save(ctx context.Context, user, id string, raw []byte) error {
 	}
 	if md, ok := params["Metadata"]; ok {
 		return s.saveMetadata(ctx, user, id, md)
+	}
+	if _, ok := params["Host"]; ok {
+		return s.saveAll(ctx, user, id, raw)
 	}
 	names, err := connconfig.CleanNames(params)
 	if err != nil {
@@ -373,6 +388,24 @@ func (s *Service) Save(ctx context.Context, user, id string, raw []byte) error {
 		delete(config, "Alias")
 		for k, v := range names {
 			config[k] = v
+		}
+		return respond.Marshal(config)
+	})
+	if err != nil {
+		return err
+	}
+	if !found {
+		return errInvalid
+	}
+	return s.updated(ctx, user, id)
+}
+
+// saveAll saves the whole form, under the row lock, without touching liercd.
+func (s *Service) saveAll(ctx context.Context, user, id string, raw []byte) error {
+	found, err := s.DB.EditConfig(ctx, id, func(stored []byte) ([]byte, error) {
+		config, err := s.edited(ctx, raw, savedObject(stored), false)
+		if err != nil {
+			return nil, err
 		}
 		return respond.Marshal(config)
 	})
