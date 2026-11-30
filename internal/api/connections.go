@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -35,6 +36,30 @@ type connectionJSON struct {
 	Config json.RawMessage
 }
 
+// hidePass is a saved config for the browser: without the password, and
+// with HasPass true if there is one. A config that isn't an object is
+// returned as it is; numbers keep their text.
+func hidePass(raw json.RawMessage) json.RawMessage {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var config map[string]any
+	if err := dec.Decode(&config); err != nil || config == nil {
+		return raw
+	}
+	if _, ok := config["Pass"]; !ok {
+		return raw
+	}
+	if pass, _ := config["Pass"].(string); pass != "" {
+		config["HasPass"] = true
+	}
+	delete(config, "Pass")
+	out, err := json.Marshal(config)
+	if err != nil {
+		return raw
+	}
+	return out
+}
+
 // failed answers err: a user's problem as a 400, anything else 500.
 func failed(w http.ResponseWriter, what string, err error) {
 	if msg, ok := connections.IsUserError(err); ok {
@@ -62,7 +87,7 @@ func (a *api) listConnections(w http.ResponseWriter, r *http.Request, user strin
 			log.Printf("list connections: %s has a config that isn't JSON", c.ID)
 			continue
 		}
-		out = append(out, connectionJSON{c.ID, c.Config})
+		out = append(out, connectionJSON{c.ID, hidePass(c.Config)})
 	}
 	respond.JSON(w, http.StatusOK, out)
 }
@@ -76,7 +101,7 @@ func (a *api) showConnection(w http.ResponseWriter, r *http.Request, user, id st
 	if !json.Valid(raw) {
 		raw = []byte("null")
 	}
-	respond.JSON(w, http.StatusOK, connectionJSON{id, raw})
+	respond.JSON(w, http.StatusOK, connectionJSON{id, hidePass(raw)})
 }
 
 func (a *api) createConnection(w http.ResponseWriter, r *http.Request, user string) {

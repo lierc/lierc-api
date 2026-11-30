@@ -50,6 +50,26 @@ func TestListAndShow(t *testing.T) {
 	e.want("/connection/c1", b, 401, `{"status":"error","error":"Invalid connection id 'c1'"}`)
 }
 
+// The saved password never goes back to the browser: the list and show
+// say only whether there is one.
+func TestReadsHidePassword(t *testing.T) {
+	e := setup(t)
+	a := testenv.AddUser(t, e.db, "alice")
+	testenv.AddConnection(t, e.db, "c1", a, `{"Host":"irc.one","Nick":"me","Pass":"secret"}`)
+	testenv.AddConnection(t, e.db, "c2", a, `{"Host":"irc.two","Nick":"me"}`)
+	for _, path := range []string{"/connection", "/connection/c1", "/connection/c2"} {
+		c, body := e.getJSON(path, a)
+		if c != 200 || strings.Contains(body, "secret") || strings.Contains(body, `"Pass"`) {
+			t.Errorf("%s: %d %s", path, c, body)
+		}
+	}
+	_, one := e.getJSON("/connection/c1", a)
+	_, two := e.getJSON("/connection/c2", a)
+	if !strings.Contains(one, `"HasPass":true`) || strings.Contains(two, "HasPass") {
+		t.Errorf("HasPass: c1 %s c2 %s", one, two)
+	}
+}
+
 func TestCreateRoute(t *testing.T) {
 	e := setup(t)
 	a := testenv.AddUser(t, e.db, "alice")

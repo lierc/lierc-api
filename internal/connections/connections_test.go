@@ -357,6 +357,44 @@ func TestSaveChecksChangedHost(t *testing.T) {
 	userMsg(t, h.s.Save(context.Background(), a, "c1", []byte(`{"Host":"irc.example","Port":0}`)), mustCleanErr(t, `{"Host":"irc.example","Port":0,"Nick":"me"}`))
 }
 
+// The edit dialog doesn't have the saved password: a missing or empty
+// Pass keeps it, null removes it, and a new one replaces it, for both
+// Save & Reconnect (Edit) and Save.
+func TestEditKeepsPassword(t *testing.T) {
+	h, a := setup(t)
+	h.fake.Respond("POST", "/c1/destroy", 200, "ok")
+	testenv.AddConnection(t, h.d, "c1", a, `{"Host":"irc.example","Port":6667,"Nick":"me","Pass":"secret","Channels":[]}`)
+	pass := func() any { cfg, _ := h.row("c1"); return cfg["Pass"] }
+	steps := []struct {
+		save bool
+		body string
+		want any
+	}{
+		{false, `{"Host":"irc.example","Port":6667}`, "secret"},
+		{true, `{"Host":"irc.example","Port":6667,"Pass":""}`, "secret"},
+		{true, `{"Host":"irc.example","Port":6667,"Pass":"new"}`, "new"},
+		{false, `{"Host":"irc.example","Port":6667,"Pass":""}`, "new"},
+		{true, `{"Host":"irc.example","Port":6667,"Pass":null}`, nil},
+		{false, `{"Host":"irc.example","Port":6667,"Pass":"again"}`, "again"},
+		{false, `{"Host":"irc.example","Port":6667,"Pass":null}`, nil},
+		{true, `{"Host":"irc.example","Port":6667}`, nil},
+	}
+	for i, st := range steps {
+		var err error
+		if st.save {
+			err = h.s.Save(context.Background(), a, "c1", []byte(st.body))
+		} else {
+			err = h.s.Edit(context.Background(), a, "c1", []byte(st.body))
+		}
+		if err != nil {
+			t.Fatalf("step %d: %v", i, err)
+		}
+		if got := pass(); got != st.want {
+			t.Errorf("step %d %s: Pass = %v, want %v", i, st.body, got, st.want)
+		}
+	}
+}
+
 func TestDelete(t *testing.T) {
 	h, a := setup(t)
 	for _, c := range []struct {

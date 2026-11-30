@@ -188,7 +188,9 @@ func savedObject(raw []byte) map[string]any {
 // when a connection is created; after that, joining and leaving change
 // them. A request without a nick keeps the saved one, which isn't
 // re-checked, so an old nick today's rules refuse can't block an edit.
-// The address is checked (CheckHost) when check is set or it differs from
+// The browser never gets the saved password (the reads say only HasPass),
+// so a missing or empty Pass keeps it, null removes it, and any other
+// replaces it. The address is checked (CheckHost) when check is set or it differs from
 // the saved one, so a saved address that no longer resolves can't block
 // saving the rest.
 func (s *Service) edited(ctx context.Context, raw []byte, saved map[string]any, check bool) (map[string]any, error) {
@@ -198,6 +200,11 @@ func (s *Service) edited(ctx context.Context, raw []byte, saved map[string]any, 
 	}
 	nick, _ := saved["Nick"].(string)
 	delete(params, "Channels")
+	pass, hasPass := params["Pass"]
+	keepPass := !hasPass || pass == ""
+	if hasPass && pass == nil {
+		delete(params, "Pass")
+	}
 	given, _ := params["Nick"].(string)
 	keep := nick != "" && (params["Nick"] == nil || given == "")
 	if keep {
@@ -218,6 +225,9 @@ func (s *Service) edited(ctx context.Context, raw []byte, saved map[string]any, 
 	}
 	if keep {
 		config["Nick"] = nick
+	}
+	if saved, _ := saved["Pass"].(string); keepPass && saved != "" {
+		config["Pass"] = saved
 	}
 	if channels, ok := saved["Channels"].([]any); ok {
 		config["Channels"] = channels
