@@ -31,6 +31,19 @@ type fakeStore struct {
 	mu         sync.Mutex
 	configs    []string
 	mergeFails int
+	// own are the msgids of the connection's own messages (RepliedToSelf),
+	// whose calls are counted in replyLookups; it fails with replyErr
+	own          map[string]bool
+	replyErr     error
+	replyLookups int
+}
+
+func (s *fakeStore) RepliedToSelf(ctx context.Context, connection, msgid string) (bool, error) {
+	s.replyLookups++
+	if s.replyErr != nil {
+		return false, s.replyErr
+	}
+	return s.own[msgid], nil
 }
 
 // saved is MergeConfig's calls so far.
@@ -401,4 +414,62 @@ func captureLog(t *testing.T) *bytes.Buffer {
 	log.SetOutput(&b)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	return &b
+}
+
+// A reply (+reply, or +draft/reply) to one of the connection's own messages
+// is a highlight, nick or not. Its own replies aren't, and a message that's
+// already a highlight isn't looked up.
+func TestHandleChatReplyToSelf(t *testing.T) {
+	reply := func(nick string, self bool, tag, to, text string) *ircwire.IRCMessage {
+		return &ircwire.IRCMessage{Command: "PRIVMSG", Params: []string{"#chan", text},
+			Tags: map[string]string{"msgid": "new", tag: to}, Prefix: &ircwire.IRCPrefix{Name: nick, Self: self}}
+	}
+	tests := []struct {
+		name     string
+		m        *ircwire.IRCMessage
+		stored   []string
+		notified []string
+		lookups  int
+	}{
+		{"reply to mine", reply("bob", false, "+reply", "mine", "agreed"),
+			[]string{"c1 #chan PRIVMSG highlight"}, []string{"PRIVMSG 1"}, 1},
+		{"draft reply to mine", reply("bob", false, "+draft/reply", "mine", "agreed"),
+			[]string{"c1 #chan PRIVMSG highlight"}, []string{"PRIVMSG 1"}, 1},
+		{"reply to someone else's", reply("bob", false, "+reply", "carols", "agreed"),
+			[]string{"c1 #chan PRIVMSG"}, nil, 1},
+		{"my own reply to mine", reply("me", true, "+reply", "mine", "also"),
+			[]string{"c1 #chan PRIVMSG"}, nil, 0},
+		{"reply naming me", reply("bob", false, "+reply", "carols", "leedo: agreed"),
+			[]string{"c1 #chan PRIVMSG highlight"}, []string{"PRIVMSG 1"}, 0},
+		{"not a reply", &ircwire.IRCMessage{Command: "PRIVMSG", Params: []string{"#chan", "hi"}, Prefix: &ircwire.IRCPrefix{Name: "bob"}},
+			[]string{"c1 #chan PRIVMSG"}, nil, 0},
+		{"a reply that isn't a PRIVMSG", &ircwire.IRCMessage{Command: "TAGMSG", Params: []string{"#chan"},
+			Tags: map[string]string{"+reply": "mine", "+draft/react": "👍"}, Prefix: &ircwire.IRCPrefix{Name: "bob"}},
+			[]string{"c1 #chan TAGMSG"}, nil, 0},
+	}
+	for _, tt := range tests {
+		l, store, _ := newTestLogger()
+		store.own = map[string]bool{"mine": true}
+		if err := l.handleChat(chat(t, tt.m)); err != nil {
+			t.Errorf("%s: %v", tt.name, err)
+		}
+		if !equal(store.messages, tt.stored) || !equal(notified(l), tt.notified) || store.replyLookups != tt.lookups {
+			t.Errorf("%s: stored %q want %q, notified %q want %q, lookups %d want %d",
+				tt.name, store.messages, tt.stored, notified(l), tt.notified, store.replyLookups, tt.lookups)
+		}
+	}
+}
+
+// A failed lookup stores nothing and returns the error, so NSQ retries.
+func TestHandleChatReplyLookupFails(t *testing.T) {
+	l, store, pub := newTestLogger()
+	store.replyErr = errors.New("database is down")
+	m := &ircwire.IRCMessage{Command: "PRIVMSG", Params: []string{"#chan", "agreed"},
+		Tags: map[string]string{"+reply": "mine"}, Prefix: &ircwire.IRCPrefix{Name: "bob"}}
+	if err := l.handleChat(chat(t, m)); err == nil {
+		t.Error("no error")
+	}
+	if store.messages != nil || pub.published != nil {
+		t.Errorf("stored %q published %q", store.messages, pub.published)
+	}
 }

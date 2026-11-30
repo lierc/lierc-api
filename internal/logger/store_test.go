@@ -190,3 +190,41 @@ func TestInsertKeyViolationIsNoConnection(t *testing.T) {
 		t.Errorf("InsertPrivate: err = %v, want nil", err)
 	}
 }
+
+// RepliedToSelf: whether connection's message with a msgid was its own.
+func TestStoreRepliedToSelf(t *testing.T) {
+	s, _ := testStore(t)
+	ctx := context.Background()
+	msg := func(nick, msgid string, self bool) *ircwire.IRCMessage {
+		return &ircwire.IRCMessage{Command: "PRIVMSG", Params: []string{"#chan", "hi"}, Time: 1700000000,
+			Tags: map[string]string{"msgid": msgid}, Prefix: &ircwire.IRCPrefix{Name: nick, Self: self}}
+	}
+	for _, in := range []struct {
+		conn string
+		m    *ircwire.IRCMessage
+	}{
+		{"c1", msg("me", "mine", true)},
+		{"c1", msg("bob", "bobs", false)},
+		// the same message on c2, where it's c2's own
+		{"c2", msg("bob", "bobs", true)},
+	} {
+		if _, err := s.InsertMessage(ctx, in.conn, in.m, []string{"#chan"}, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tt := range []struct {
+		conn, msgid string
+		want        bool
+	}{
+		{"c1", "mine", true},
+		{"c1", "bobs", false},
+		{"c2", "bobs", true},
+		{"c2", "mine", false}, // c1's, not c2's
+		{"c1", "unknown", false},
+	} {
+		got, err := s.RepliedToSelf(ctx, tt.conn, tt.msgid)
+		if err != nil || got != tt.want {
+			t.Errorf("RepliedToSelf(%s, %s) = %v, %v; want %v", tt.conn, tt.msgid, got, err, tt.want)
+		}
+	}
+}

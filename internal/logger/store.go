@@ -30,6 +30,10 @@ type Store interface {
 	// Owner returns the user who owns connection; ok is false when
 	// there's no such connection.
 	Owner(ctx context.Context, connection string) (user string, ok bool, err error)
+	// RepliedToSelf reports whether connection's PRIVMSG or NOTICE with
+	// IRC msgid msgid, logged or archived, was its own: false when there's
+	// none.
+	RepliedToSelf(ctx context.Context, connection, msgid string) (bool, error)
 }
 
 // pgStore is the Store on lierc-api's database layer.
@@ -95,4 +99,16 @@ func (s *pgStore) Owner(ctx context.Context, connection string) (string, bool, e
 
 func (s *pgStore) Highlights(ctx context.Context) (map[string]string, error) {
 	return s.db.HighlightWords(ctx)
+}
+
+func (s *pgStore) RepliedToSelf(ctx context.Context, connection, msgid string) (bool, error) {
+	m, ok, err := s.db.MessageByMsgid(ctx, connection, msgid)
+	if err != nil || !ok {
+		return false, err
+	}
+	var original struct{ Prefix *ircwire.IRCPrefix }
+	if err := json.Unmarshal(m.Message, &original); err != nil {
+		return false, err
+	}
+	return original.Prefix != nil && original.Prefix.Self, nil
 }

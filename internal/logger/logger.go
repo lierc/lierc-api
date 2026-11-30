@@ -248,6 +248,11 @@ func (l *Logger) handleChat(n *nsq.Message) error {
 	}
 
 	highlight := l.highlights.Match(m.Id, m.Message)
+	if !highlight {
+		if highlight, err = l.repliesToSelf(ctx, m.Id, m.Message); err != nil {
+			return fmt.Errorf("looking up what %s replies to: %w", m.Id, err)
+		}
+	}
 
 	id, err := l.store.InsertMessage(ctx, m.Id, m.Message, route.channels, highlight)
 	if errors.Is(err, ErrNoConnection) {
@@ -272,6 +277,24 @@ func (l *Logger) handleChat(n *nsq.Message) error {
 	})
 	l.configs.queue(m.Id, m.Config)
 	return nil
+}
+
+// repliesToSelf reports whether m is someone else's PRIVMSG replying
+// (+reply, else +draft/reply) to one of the connection's own messages: a
+// highlight even without the user's nick, which another client's reply
+// may leave out. Only replies are looked up.
+func (l *Logger) repliesToSelf(ctx context.Context, connection string, m *ircwire.IRCMessage) (bool, error) {
+	if m.Prefix == nil || m.Prefix.Self || m.Command != "PRIVMSG" {
+		return false, nil
+	}
+	to := m.Tags["+reply"]
+	if to == "" {
+		to = m.Tags["+draft/reply"]
+	}
+	if to == "" {
+		return false, nil
+	}
+	return l.store.RepliedToSelf(ctx, connection, to)
 }
 
 // ownerFailed handles a failed owner lookup: a message to store goes back
