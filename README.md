@@ -51,7 +51,7 @@ Layout
 Running it
 ----------
 
-The easiest way is the dev stack in `lierc-docker-compose`. To run it by
+The easiest way is the dev stack in `relaychat-docker-compose`. To run it by
 hand you need an empty PostgreSQL database (lierc-api creates the
 schema) and liercd; `lierc ingest` also needs nsqd:
 
