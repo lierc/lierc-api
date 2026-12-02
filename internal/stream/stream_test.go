@@ -574,8 +574,9 @@ var stepOf = map[string]int{
 	"JOIN": 2,
 	"332":  3, "333": 3,
 	"353": 4, "366": 4,
-	"324": 5,
-	"761": 6,
+	"352": 5,
+	"324": 6,
+	"761": 7,
 }
 
 func TestReplayOrder(t *testing.T) {
@@ -1559,4 +1560,40 @@ func TestReplayMetadata(t *testing.T) {
 		t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 	c.checkErr()
+}
+
+// People's flags (away G, bot B, registered r) come after the names as
+// 352s, one per flagged person in a channel they're in, user@host from
+// their NAMES entry (* when it has none), server *, hop count 0.
+func TestReplayFlags(t *testing.T) {
+	e := setup(t)
+	u := e.addUser("alice")
+	e.addConn("c1", u, `{"Host":"irc.one"}`)
+	e.fake.Respond("GET", "/c1/status", 200, statusJSON("c1", "me1", true, true, `,
+		"Channels":[{"Name":"#a","Mode":"+n","Topic":{"Topic":"","User":"","Time":0},"Nicks":["@me1!m@h","josh!j@h","kim"]},
+			{"Name":"#b","Mode":"","Topic":{"Topic":"","User":"","Time":0},"Nicks":["me1!m@h","josh!j@h"]}],
+		"Flags":{"josh":"GB","kim":"r","gone":"G"}`))
+
+	c := e.open(u)
+	evs := e.replayEvents(c)[1:]
+	var got []string
+	last := 0
+	for _, ev := range evs {
+		m, line := decodeIRC(t, ev)
+		step, ok := stepOf[m.Message.Command]
+		if !ok || step < last {
+			t.Errorf("event out of step order: %s", line)
+		}
+		last = step
+		if m.Message.Command == "352" {
+			got = append(got, line)
+		}
+	}
+	want := []string{
+		`"c1" "liercd" 352 ["me1","#a","j","h","*","josh","GB","0 "]`,
+		`"c1" "liercd" 352 ["me1","#a","*","*","*","kim","Hr","0 "]`,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
 }

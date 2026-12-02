@@ -27,6 +27,7 @@ const (
 	rplNamReply      = "353"
 	rplEndOfNames    = "366"
 	rplKeyValue      = "761" // IRCv3 metadata
+	rplWhoReply      = "352"
 )
 
 // status is the part of liercd's GET /:id/status the stream reads, with
@@ -48,6 +49,9 @@ type status struct {
 	Channels   []channel
 	// IRCv3 metadata (avatars) by target, a nick or a channel
 	Metadata map[string]map[string]string
+	// each person's set flags from WHO and AWAY: G away, B bot, r
+	// registered
+	Flags map[string]string
 }
 
 type channel struct {
@@ -192,6 +196,23 @@ func (s *Server) replay(ctx context.Context, st *stream, conns []db.Connection) 
 			emit(stat.Id, liercdPrefix, rplEndOfNames, stat.Nick, ch.Name, "End of /NAMES list.")
 		}
 	}
+	// Flags, as a server's WHO replies (352): one per flagged person, in a
+	// channel they're in, with their user@host from its NAMES entry
+	for _, stat := range registered {
+		for _, nick := range slices.Sorted(maps.Keys(stat.Flags)) {
+			channel, user, host, ok := memberEntry(stat.Channels, nick)
+			if !ok {
+				continue
+			}
+			flags := stat.Flags[nick]
+			here := "H"
+			if strings.Contains(flags, "G") {
+				here = "G"
+			}
+			emit(stat.Id, liercdPrefix, rplWhoReply, stat.Nick, channel, user, host, "*", nick,
+				here+strings.ReplaceAll(flags, "G", ""), "0 ")
+		}
+	}
 	// Modes, as a server's 324: the nick, the channel, then the modes
 	for _, stat := range registered {
 		for _, ch := range stat.Channels {
@@ -216,6 +237,29 @@ func (s *Server) replay(ctx context.Context, st *stream, conns []db.Connection) 
 			return
 		}
 	}
+}
+
+// memberEntry finds nick in channels' NAMES entries (a mode prefix, then
+// nick or nick!user@host): the first channel it's in, and its user and
+// host, * when the entry has none.
+func memberEntry(channels []channel, nick string) (name, user, host string, ok bool) {
+	for _, ch := range channels {
+		if ch.Nicks == nil {
+			continue
+		}
+		for _, entry := range *ch.Nicks {
+			n, uh, _ := strings.Cut(strings.TrimLeft(entry, "~&@%+"), "!")
+			if n != nick {
+				continue
+			}
+			user, host = "*", "*"
+			if u, h, found := strings.Cut(uh, "@"); found {
+				user, host = u, h
+			}
+			return ch.Name, user, host, true
+		}
+	}
+	return "", "", "", false
 }
 
 // errSkip leaves a connection's config as it is.
