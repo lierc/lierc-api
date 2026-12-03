@@ -12,8 +12,10 @@ import (
 	"github.com/lierc/lierc-api/internal/db"
 )
 
-// awayMessage is the away message for a user with no browser open.
-const awayMessage = "Away"
+// awayMessage is the away message for a user with no browser open. liercd
+// saves every away in the config (and sets it again on reconnect); this
+// message is how auto-away tells its own from the user's /away.
+const awayMessage = "Away (idle)"
 
 // awayTimeout bounds marking one user away (their connections' statuses
 // and AWAY lines).
@@ -100,6 +102,17 @@ type awayStatus struct {
 	Nick       string
 	Registered bool
 	Flags      map[string]string
+	// Config.Away is the saved away: auto-away's (awayMessage) or the
+	// user's own
+	Config *struct{ Away string }
+}
+
+// saved is st's saved away message, "" for none.
+func (st awayStatus) saved() string {
+	if st.Config == nil {
+		return ""
+	}
+	return st.Config.Away
 }
 
 // away reports whether st shows our own nick away (G in its flags).
@@ -123,7 +136,8 @@ func (s *Server) markAway(user string) {
 			continue // not running in liercd: nothing to mark
 		}
 		var st awayStatus
-		if json.Unmarshal(res.Body, &st) != nil || !st.Registered || st.away() {
+		// away already, by us or the user: left as it is
+		if json.Unmarshal(res.Body, &st) != nil || !st.Registered || st.away() || st.saved() != "" {
 			continue
 		}
 		s.sendRaw(ctx, c.ID, "AWAY :"+awayMessage)
@@ -131,18 +145,14 @@ func (s *Server) markAway(user string) {
 }
 
 // markBack sends a bare AWAY (back) on each registered connection whose
-// status shows us away: a stream has opened. With auto-away on, every away
-// is taken as ours (a manual /away is cleared too); with it off, nothing
-// is touched.
+// saved away is auto-away's (awayMessage): a stream has opened. Any other
+// away is the user's, and stays. Nothing with auto-away off.
 func (s *Server) markBack(ctx context.Context, user string, ids []string, statuses []*status) {
 	if s.awayDelay(ctx, user) <= 0 {
 		return
 	}
 	for i, stat := range statuses {
-		if stat == nil || !stat.Registered {
-			continue
-		}
-		if (awayStatus{Nick: stat.Nick, Registered: true, Flags: stat.Flags}).away() {
+		if stat != nil && stat.Registered && stat.Config != nil && stat.Config.Away == awayMessage {
 			s.sendRaw(ctx, ids[i], "AWAY")
 		}
 	}

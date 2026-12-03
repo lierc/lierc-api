@@ -639,3 +639,32 @@ func mustCleanErr(t *testing.T, raw string) string {
 	}
 	return err.Error()
 }
+
+// A manual away (Away, saved by liercd from the user's /away) survives an
+// edit, a reconnecting one and a Save, whatever the request says.
+func TestEditKeepsAway(t *testing.T) {
+	h, a := setup(t)
+	testenv.AddConnection(t, h.d, "c1", a, `{"Host":"irc.example","Port":6667,"Nick":"me","Channels":["#a"],"Away":"lunch"}`)
+	if err := h.s.Edit(context.Background(), a, "c1", []byte(`{"Host":"irc.example","Port":6667,"Nick":"me","Alias":"Net","Away":"other"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, _ := h.row("c1"); cfg["Away"] != "lunch" || cfg["Alias"] != "Net" {
+		t.Errorf("alias edit: cfg %v", cfg)
+	}
+	h.fake.Respond("POST", "/c1/destroy", 200, "ok")
+	if err := h.s.Edit(context.Background(), a, "c1", []byte(`{"Host":"irc.other","Port":6667,"Nick":"me"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, _ := h.row("c1"); cfg["Away"] != "lunch" {
+		t.Errorf("reconnecting edit: cfg %v", cfg)
+	}
+	if away := createBody(t, h)["Away"]; away != "lunch" {
+		t.Errorf("created with Away %v", away)
+	}
+	if err := h.s.Save(context.Background(), a, "c1", []byte(`{"Host":"irc.other","Port":6667,"Alias":"Net2"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, _ := h.row("c1"); cfg["Away"] != "lunch" {
+		t.Errorf("save: cfg %v", cfg)
+	}
+}

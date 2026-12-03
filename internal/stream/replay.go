@@ -40,6 +40,7 @@ type status struct {
 	Config *struct {
 		Alias, Host string
 		Port        int
+		Away        string // the saved away (away.go: auto-away's or the user's)
 	}
 	Status *struct{ Connected bool }
 

@@ -241,6 +241,12 @@ func (s *Service) edited(ctx context.Context, raw []byte, saved map[string]any, 
 	} else {
 		delete(config, "Metadata")
 	}
+	// so is a manual away (the user's /away), which liercd saves
+	if away, ok := saved["Away"]; ok {
+		config["Away"] = away
+	} else {
+		delete(config, "Away")
+	}
 	return config, nil
 }
 

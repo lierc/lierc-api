@@ -73,12 +73,9 @@ func TestAwayAfterLastStream(t *testing.T) {
 	c := e.open(u)
 	e.replayEvents(c)
 	e.closeAndSettle(c)
-	e.waitRaw("c1", "AWAY :Away")
-	// c2 was away: opening the stream sent it back (a bare AWAY), and no
-	// AWAY :Away after, since its status still says away
-	if got := e.rawBodies("c2"); !slices.Equal(got, []string{"AWAY"}) {
-		t.Errorf("c2/raw got %q", got)
-	}
+	e.waitRaw("c1", "AWAY :Away (idle)")
+	// c2 was away (not by auto-away): left as it is
+	e.noRaw("c2", 0)
 	e.noRaw("c3", 0)
 }
 
@@ -128,18 +125,27 @@ func TestAwayNotOnShutdown(t *testing.T) {
 	e.noRaw("c1", 300*time.Millisecond)
 }
 
-// A stream opening while we're away (G on our nick): a bare AWAY, after
-// the replay; not when we aren't.
+// A stream opening while auto-away has us away (the saved away is its
+// message, which liercd restores after a restart too): a bare AWAY, after
+// the replay. Not for any other away (the user's), nor when not away.
 func TestBackOnStream(t *testing.T) {
 	e := setup(t)
 	u := e.addUser("alice")
-	e.awayConn("c1", u, `{"me":"G","bob":"G"}`)
-	e.awayConn("c2", u, `{"bob":"G"}`)
+	cfg := func(id, away string) {
+		e.addConn(id, u, `{"Host":"irc.example"}`)
+		e.fake.Respond("GET", "/"+id+"/status", 200, statusJSON(id, "me", true, true,
+			`,"Config":{"Host":"irc.example","Away":"`+away+`"},"Flags":{"me":"G"}`))
+		e.fake.Respond("POST", "/"+id+"/raw", 200, "ok")
+	}
+	cfg("c1", "Away (idle)")
+	cfg("c2", "lunch")
+	e.awayConn("c3", u, `{"me":"G"}`) // away, but nothing saved: not ours
 
 	c := e.open(u)
 	e.replayEvents(c)
 	e.waitRaw("c1", "AWAY")
 	e.noRaw("c2", 0)
+	e.noRaw("c3", 0)
 	c.close()
 }
 
@@ -158,7 +164,7 @@ func TestAwayAtStartup(t *testing.T) {
 	}
 	c := e.open(back)
 	e.replayEvents(c)
-	e.waitRaw("c1", "AWAY :Away")
+	e.waitRaw("c1", "AWAY :Away (idle)")
 	e.noRaw("c2", 300*time.Millisecond)
 	c.close()
 }
@@ -185,7 +191,7 @@ func TestAwayPref(t *testing.T) {
 		e.replayEvents(c)
 		e.closeAndSettle(c)
 	}
-	e.waitRaw("c1", "AWAY :Away")
+	e.waitRaw("c1", "AWAY :Away (idle)")
 	e.noRaw("c2", 300*time.Millisecond)
 }
 
@@ -193,7 +199,9 @@ func TestAwayPref(t *testing.T) {
 func TestNoBackWhenOff(t *testing.T) {
 	e := setup(t)
 	u := e.addUser("alice")
-	e.awayConn("c1", u, `{"me":"G"}`)
+	e.addConn("c1", u, `{"Host":"irc.example"}`)
+	e.fake.Respond("GET", "/c1/status", 200, statusJSON("c1", "me", true, true, `,"Config":{"Host":"irc.example","Away":"Away (idle)"},"Flags":{"me":"G"}`))
+	e.fake.Respond("POST", "/c1/raw", 200, "ok")
 	if err := e.db.SetPref(context.Background(), u, "auto-away", "0"); err != nil {
 		t.Fatal(err)
 	}
@@ -201,4 +209,21 @@ func TestNoBackWhenOff(t *testing.T) {
 	e.replayEvents(c)
 	e.noRaw("c1", 300*time.Millisecond)
 	c.close()
+}
+
+// A manual away (the user's /away, saved in the config as Away): auto-away
+// leaves it alone, neither setting it nor clearing it.
+func TestManualAwayLeftAlone(t *testing.T) {
+	e := setup(t)
+	e.s.AwayAfter = 50 * time.Millisecond
+	u := e.addUser("alice")
+	e.addConn("c1", u, `{"Host":"irc.example"}`)
+	e.fake.Respond("GET", "/c1/status", 200, statusJSON("c1", "me", true, true, `,"Config":{"Host":"irc.example","Away":"lunch"},"Flags":{"me":"G"}`))
+	e.fake.Respond("POST", "/c1/raw", 200, "ok")
+
+	c := e.open(u)
+	e.replayEvents(c)
+	e.noRaw("c1", 200*time.Millisecond) // no back on opening
+	e.closeAndSettle(c)
+	e.noRaw("c1", 300*time.Millisecond) // nor auto-away after closing
 }
