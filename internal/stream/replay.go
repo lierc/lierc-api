@@ -237,6 +237,13 @@ func (s *Server) replay(ctx context.Context, st *stream, conns []db.Connection) 
 			return
 		}
 	}
+
+	// a browser is open: back, where we were away (away.go)
+	ids := make([]string, len(conns))
+	for i, c := range conns {
+		ids[i] = c.ID
+	}
+	s.markBack(ctx, st.user, ids, statuses)
 }
 
 // memberEntry finds nick in channels' NAMES entries (a mode prefix, then

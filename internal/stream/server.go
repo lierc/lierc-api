@@ -34,15 +34,22 @@ type Server struct {
 	// stream; a check that times out keeps the stream open, as a failed one does.
 	// Zero means no limit.
 	LoginCheckTimeout time.Duration
+	// AwayAfter is how long a user can have no stream open before they're
+	// marked away on their connections (away.go), unless their auto-away
+	// pref says otherwise; zero turns it off for them.
+	AwayAfter time.Duration
+	awayUnit  time.Duration // the auto-away pref's unit: a minute (tests: less)
 
 	cfg config.Config
 	db  db.Store
 	lc  *liercd.Client
 
-	mu      sync.Mutex
-	streams map[string]map[string]*stream // user -> stream id -> stream
-	latest  map[string]int64              // user -> newest message id, while the user has streams
-	closed  bool                          // set by CloseStreams
+	mu         sync.Mutex
+	streams    map[string]map[string]*stream // user -> stream id -> stream
+	awayTimers map[string]*time.Timer        // user -> away timer, while they have no stream
+	awayGen    map[string]int                // user -> bumped on every stream open or close, so a timer armed for an older state isn't started
+	latest     map[string]int64              // user -> newest message id, while the user has streams
+	closed     bool                          // set by CloseStreams
 
 	replayed func()                                            // test hook: runs when a stream's replay goroutine ends
 	alive    func(ctx context.Context, id int64) (bool, error) // test hook: replaces login.Alive
@@ -54,10 +61,14 @@ func New(cfg config.Config, d db.Store, lc *liercd.Client) *Server {
 		WriteTimeout:      3 * time.Minute,
 		LoginCheck:        time.Minute,
 		LoginCheckTimeout: 10 * time.Second,
+		AwayAfter:         5 * time.Minute,
+		awayUnit:          time.Minute,
 		cfg:               cfg,
 		db:                d,
 		lc:                lc,
 		streams:           map[string]map[string]*stream{},
+		awayTimers:        map[string]*time.Timer{},
+		awayGen:           map[string]int{},
 		latest:            map[string]int64{},
 	}
 }
@@ -101,6 +112,9 @@ func (s *Server) servePing(w http.ResponseWriter, user, id string) {
 
 // Run pings every stream each PingInterval until ctx is done.
 func (s *Server) Run(ctx context.Context) {
+	if err := s.scheduleAway(ctx); err != nil {
+		log.Printf("stream: schedule away: %v", err)
+	}
 	t := time.NewTicker(s.PingInterval)
 	defer t.Stop()
 	for {
@@ -153,6 +167,9 @@ func (s *Server) CloseStreams() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.closed = true
+	for user := range s.awayTimers {
+		s.stopAwayLocked(user)
+	}
 	for _, user := range s.streams {
 		for _, st := range user {
 			st.stop()
@@ -170,6 +187,7 @@ func (s *Server) register(st *stream) {
 		s.streams[st.user] = map[string]*stream{}
 	}
 	s.streams[st.user][st.id] = st
+	s.stopAwayLocked(st.user)
 }
 
 // ConnectedLogins is the logins of user that have a stream open now (the
@@ -193,10 +211,14 @@ func (s *Server) deregister(st *stream) {
 }
 
 func (s *Server) deregisterLocked(st *stream) {
+	if _, ok := s.streams[st.user][st.id]; !ok {
+		return // already gone (a slow-client drop, then the handler's cleanup)
+	}
 	delete(s.streams[st.user], st.id)
 	if len(s.streams[st.user]) == 0 {
 		delete(s.streams, st.user)
 		delete(s.latest, st.user)
+		s.startAwayLocked(st.user)
 	}
 }
 
