@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strconv"
 	"strings"
+	"time"
 
 	sq "github.com/Masterminds/squirrel"
 	"github.com/jackc/pgx/v5"
@@ -68,7 +71,7 @@ func logSinceQuery(user string, after int32) sq.Sqlizer {
 
 // Highlights is user's highlighted messages, newest first, below before
 // when it is set. They're read from highlights, not logs, so they're kept
-// when their log rows are archived.
+// when their log rows are deleted.
 func (d *DB) Highlights(ctx context.Context, user string, before *int32, limit int) ([]UserMessage, error) {
 	rows, err := query(ctx, d.Pool, highlightsQuery(user, before, limit))
 	if err != nil {
@@ -89,8 +92,8 @@ func highlightsQuery(user string, before *int32, limit int) sq.Sqlizer {
 		ORDER BY h.id DESC LIMIT $3`, user, before, limit)
 }
 
-// ChannelLogs is the newest limit messages of channel on conn, from log
-// and log_archives, newest first.
+// ChannelLogs is the newest limit messages of channel on conn, newest
+// first.
 func (d *DB) ChannelLogs(ctx context.Context, conn, channel string, limit int) ([]Message, error) {
 	return d.channelPage(ctx, conn, channel, nil, limit)
 }
@@ -101,19 +104,10 @@ func (d *DB) ChannelLogsBefore(ctx context.Context, conn, channel string, before
 }
 
 // channelPage is up to limit messages of channel on conn below before (any,
-// when nil), newest first: from logs, then, while the page isn't full, from
-// the channel's archive blocks, newest first, unpacked one at a time
-// (archived ids are all below the ids still in logs). One read-only
-// snapshot, so a nightly archive run can't move rows between the reads.
+// when nil), newest first.
 func (d *DB) channelPage(ctx context.Context, conn, channel string, before *int32, limit int) ([]Message, error) {
-	tx, err := d.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback(ctx)
-
 	// the channel's channels row: none, no messages
-	ch, ok, err := lookupChannel(ctx, tx, conn, channel)
+	ch, ok, err := lookupChannel(ctx, d.Pool, conn, channel)
 	if err != nil || !ok {
 		return []Message{}, err
 	}
@@ -122,50 +116,11 @@ func (d *DB) channelPage(ctx context.Context, conn, channel string, before *int3
 	if before != nil {
 		q = q.Where(sq.Lt{"id": *before})
 	}
-	rows, err := query(ctx, tx, q.OrderBy("id DESC").Limit(uint64(limit)))
+	rows, err := query(ctx, d.Pool, q.OrderBy("id DESC").Limit(uint64(limit)))
 	if err != nil {
 		return nil, err
 	}
-	page, err := collect(rows, scanMessage)
-	if err != nil {
-		return nil, err
-	}
-
-	// the block below before: the one straddling it, else the newest
-	// ending below it (any, without before); then each next older one
-	cursor := before
-	var block blockRef
-	ok = false
-	if len(page) < limit {
-		if before != nil {
-			block, ok, err = blockHolding(ctx, tx, ch, *before)
-			if err == nil && (!ok || block.first >= *before) {
-				block, ok, err = blockBelow(ctx, tx, ch, before)
-			}
-		} else {
-			block, ok, err = blockBelow(ctx, tx, ch, nil)
-		}
-	}
-	for ; err == nil && ok && len(page) < limit; block, ok, err = blockBelow(ctx, tx, ch, &block.first) {
-		e := archivedMessages(conn, block.id)
-		if cursor != nil {
-			e = e.Where("(e->>'id')::int < ?", *cursor)
-		}
-		rows, err := query(ctx, tx, e.OrderBy("1 DESC").Limit(uint64(limit-len(page))))
-		if err != nil {
-			return nil, err
-		}
-		more, err := collect(rows, scanMessage)
-		if err != nil {
-			return nil, err
-		}
-		page = append(page, more...)
-		cursor = nil // the blocks after the first are wholly below it
-	}
-	if err != nil {
-		return nil, err
-	}
-	return page, tx.Commit(ctx)
+	return collect(rows, scanMessage)
 }
 
 // lookupChannel is the id of channel on conn's channels row; ok is false
@@ -180,53 +135,6 @@ func lookupChannel(ctx context.Context, r runner, conn, channel string) (int32, 
 	return id, err == nil, err
 }
 
-// blockRef is an archive block: its row id and the first message id in it.
-type blockRef struct {
-	id, first int32
-}
-
-// blockHolding is the archive block of channel ch whose range holds
-// message id: the first ending at or after it (a channel's blocks never
-// overlap), one probe of the (channel_id, last_id) index. ok is false
-// when none ends at or after it; a block found may still start after id
-// (id isn't archived).
-func blockHolding(ctx context.Context, r runner, ch, id int32) (blockRef, bool, error) {
-	return oneBlock(ctx, r, blockHoldingQuery(ch, id))
-}
-
-func blockHoldingQuery(ch, id int32) sq.SelectBuilder {
-	return psql.Select("id", "first_id").From("log_archives").
-		Where(sq.Eq{"channel_id": ch}).Where(sq.GtOrEq{"last_id": id}).
-		OrderBy("last_id").Limit(1)
-}
-
-// blockBelow is the newest archive block of channel ch ending below id
-// (the newest of all, when id is nil): one probe of the same index.
-func blockBelow(ctx context.Context, r runner, ch int32, id *int32) (blockRef, bool, error) {
-	q := psql.Select("id", "first_id").From("log_archives").Where(sq.Eq{"channel_id": ch})
-	if id != nil {
-		q = q.Where(sq.Lt{"last_id": *id})
-	}
-	return oneBlock(ctx, r, q.OrderBy("last_id DESC").Limit(1))
-}
-
-func oneBlock(ctx context.Context, r runner, q sq.SelectBuilder) (blockRef, bool, error) {
-	var b blockRef
-	err := queryRow(ctx, r, q).Scan(&b.id, &b.first)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return blockRef{}, false, nil
-	}
-	return b, err == nil, err
-}
-
-// archivedMessages selects the messages of archive block id, on conn,
-// unpacked, as Message's columns; callers add filters and order.
-func archivedMessages(conn string, block int32) sq.SelectBuilder {
-	return psql.Select("(e->>'id')::int", "(e->'message')::text").Column("?::text", conn).Column("(e->>'highlight')::bool").
-		From("log_archives AS a").JoinClause("CROSS JOIN LATERAL json_array_elements(a.messages) e").
-		Where(sq.Eq{"a.id": block})
-}
-
 // ChannelLast is the last week's PRIVMSGs in channel matching query, with
 // the match marked. A nil query matches nothing.
 func (d *DB) ChannelLast(ctx context.Context, conn, channel string, query *string, limit int) ([]Message, error) {
@@ -234,10 +142,8 @@ func (d *DB) ChannelLast(ctx context.Context, conn, channel string, query *strin
 }
 
 // MessageByMsgid is conn's PRIVMSG or NOTICE with IRC msgid msgid, for a
-// reply's original; ok is false when there's none. message_ids (never
-// archived; 0008 mapped what was in logs before it) says where it was
-// logged, and it's read from logs, else unpacked from the archive block
-// holding it.
+// reply's original; ok is false when there's none. message_ids (0008
+// mapped what was in logs before it) says where it was logged.
 func (d *DB) MessageByMsgid(ctx context.Context, conn, msgid string) (Message, bool, error) {
 	var ch, logID int32
 	err := queryRow(ctx, d.Pool, messageIDsLookup(conn, msgid)).Scan(&ch, &logID)
@@ -247,18 +153,8 @@ func (d *DB) MessageByMsgid(ctx context.Context, conn, msgid string) (Message, b
 	if err != nil {
 		return Message{}, false, err
 	}
-	chat := sq.Eq{"command": []string{"PRIVMSG", "NOTICE"}}
-	if m, ok, err := d.oneMessage(ctx, psql.Select("id", "message::text").Column("?::text", conn).Column("highlight").From("logs").
-		Where(sq.Eq{"id": logID, "channel_id": ch}).Where(chat)); ok || err != nil {
-		return m, ok, err
-	}
-	block, ok, err := blockHolding(ctx, d.Pool, ch, logID)
-	if err != nil || !ok || block.first > logID {
-		return Message{}, false, err
-	}
-	return d.oneMessage(ctx, archivedMessages(conn, block.id).
-		Where("(e->>'id')::int = ?", logID).
-		Where("e->'message'->>'Command' IN ('PRIVMSG', 'NOTICE')"))
+	return d.oneMessage(ctx, psql.Select("id", "message::text").Column("?::text", conn).Column("highlight").From("logs").
+		Where(sq.Eq{"id": logID, "channel_id": ch}).Where(sq.Eq{"command": []string{"PRIVMSG", "NOTICE"}}))
 }
 
 // messageIDsLookup is where conn's copy of msgid was logged, its channels
@@ -289,17 +185,98 @@ func (d *DB) oneMessage(ctx context.Context, q sq.SelectBuilder) (Message, bool,
 // doesn't know.
 var ErrUnknownTimeZone = errors.New("unknown time zone")
 
+// ChannelDateTimeout is how long a date search may run before Postgres
+// cancels it. Fastly's first_byte_timeout is 30 s, so a 30 s limit would
+// always show as Fastly's 503 instead of the API's 400 message; 25 s leaves
+// room for the pool, BEGIN and the response.
+var ChannelDateTimeout = 25 * time.Second
+
+// ErrChannelDateTimeout is ChannelDate's error for a search canceled after
+// ChannelDateTimeout.
+var ErrChannelDateTimeout = errors.New("date search took too long")
+
 // ChannelDate is the messages of channel on conn from date from through
 // date to, days in time zone tz (an IANA name), oldest first, at most limit
-// of them; text and sender filter when set.
+// of them; text and sender filter when set. It runs for at most
+// ChannelDateTimeout.
 func (d *DB) ChannelDate(ctx context.Context, conn, channel, from, to, tz string, text, sender *string, limit int) ([]Message, error) {
-	ms, err := d.messages(ctx, Query("channel_date"), conn, channel, from, to, text, sender, limit, tz)
+	ms, err := d.channelDate(ctx, conn, channel, from, to, tz, text, sender, limit)
 	var pe *pgconn.PgError
+	switch {
 	// invalid_parameter_value: time zone "..." not recognized
-	if errors.As(err, &pe) && pe.Code == "22023" && strings.Contains(pe.Message, "time zone") {
+	case errors.As(err, &pe) && pe.Code == "22023" && strings.Contains(pe.Message, "time zone"):
 		return nil, ErrUnknownTimeZone
+	// query_canceled, by statement_timeout rather than the caller leaving
+	case errors.As(err, &pe) && pe.Code == "57014" && ctx.Err() == nil:
+		return nil, ErrChannelDateTimeout
+	case err != nil:
+		return nil, err
 	}
-	return ms, err
+	return ms, nil
+}
+
+func (d *DB) channelDate(ctx context.Context, conn, channel, from, to, tz string, text, sender *string, limit int) ([]Message, error) {
+	tx, err := d.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	// SET LOCAL statement_timeout; 0 would mean none
+	timeout := strconv.FormatInt(max(ChannelDateTimeout.Milliseconds(), 1), 10)
+	if _, err := tx.Exec(ctx, `SELECT set_config('statement_timeout', $1, true)`, timeout); err != nil {
+		return nil, err
+	}
+	// SET LOCAL plan_cache_mode: pgx prepares and caches statements, and a
+	// generic plan doesn't see the dates or the text, which could undo the
+	// plans channelDateQuery was measured with
+	if _, err := tx.Exec(ctx, `SELECT set_config('plan_cache_mode', 'force_custom_plan', true)`); err != nil {
+		return nil, err
+	}
+	sql, args := channelDateQuery(conn, channel, from, to, tz, text, sender, limit)
+	rows, err := tx.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	ms, err := collect(rows, scanMessage)
+	if err != nil {
+		return nil, err
+	}
+	return ms, tx.Commit(ctx)
+}
+
+// channelDateQuery is ChannelDate's SQL and arguments, with only the
+// filters that are set: "$n IS NULL OR ..." would keep a generic plan from
+// using the filter's index. The channel is found by its channels row; a
+// conversation with none has no messages. The range is from date from's
+// midnight in tz up to the midnight after date to, so a day that changes
+// daylight saving time is 23 or 25 hours long. text is websearch_to_tsquery
+// syntax (plain words, "phrases", or, -word; never a syntax error); sender
+// is the exact nick.
+//
+// With text, the order is id + 0, not id: ordered by id, Postgres may walk
+// the channel's (channel_id, id) index parsing every row's text until it
+// has limit matches, seconds for a common word over a busy channel's years,
+// where the (channel_id, text) GIN index and a sort take under one.
+func channelDateQuery(conn, channel, from, to, tz string, text, sender *string, limit int) (string, []any) {
+	args := []any{conn, channel, from, to, tz}
+	sql := `SELECT id, message::text, $1::text, highlight
+FROM logs
+WHERE channel_id = (SELECT id FROM channels WHERE connection_id = $1 AND channel = $2)
+  AND time >= (date($3)::timestamp AT TIME ZONE $5::text)
+  AND time < ((date($4) + 1)::timestamp AT TIME ZONE $5::text)`
+	order := "id"
+	if text != nil {
+		args = append(args, *text)
+		sql += fmt.Sprintf("\n  AND to_tsvector('english', message->'Params'->1) @@ websearch_to_tsquery($%d::text)", len(args))
+		order = "id + 0"
+	}
+	if sender != nil {
+		args = append(args, *sender)
+		sql += fmt.Sprintf("\n  AND message->'Prefix'->>'Name' = $%d::text", len(args))
+	}
+	args = append(args, limit)
+	sql += fmt.Sprintf("\nORDER BY %s\nLIMIT $%d::int", order, len(args))
+	return sql, args
 }
 
 func (d *DB) messages(ctx context.Context, sql string, args ...any) ([]Message, error) {

@@ -91,7 +91,7 @@ func (d *DB) LookupUsers(ctx context.Context, q string) ([]UserRow, error) {
 // admin API returns: the table's name from before the tables were renamed
 // (migration 2), so the API's output and lctl's didn't change.
 var countKey = map[string]string{
-	"logs": "log", "log_archives": "log_archive", "highlights": "highlight", "seen_markers": "seen", "private_chats": "private",
+	"logs": "log", "highlights": "highlight", "seen_markers": "seen", "private_chats": "private",
 	"prefs": "pref", "web_push_subscriptions": "web_push", "connections": "connection", "logins": "login",
 }
 
@@ -108,7 +108,7 @@ func userCounts(ctx context.Context, r runner, id string) (map[string]int64, err
 	ofChannels := sq.Expr("channel_id IN (?)", sub.Select("ch.id").From("channels AS ch").
 		Join("connections AS c ON c.id = ch.connection_id").Where(sq.Eq{"c.user_id": id}))
 	return countRows(ctx, r, []tableRows{
-		{"logs", ofChannels}, {"log_archives", ofChannels}, {"highlights", ofChannels}, {"seen_markers", ofChannels},
+		{"logs", ofChannels}, {"highlights", ofChannels}, {"seen_markers", ofChannels},
 		{"private_chats", ofConns},
 		{"prefs", owned}, {"web_push_subscriptions", owned}, {"connections", owned}, {"logins", owned},
 	})
@@ -209,7 +209,7 @@ func connectionCounts(ctx context.Context, r runner, id string) (map[string]int6
 	ofConn := sq.Eq{"connection_id": id}
 	ofChannels := sq.Expr("channel_id IN (?)", sub.Select("id").From("channels").Where(ofConn))
 	return countRows(ctx, r, []tableRows{
-		{"logs", ofChannels}, {"log_archives", ofChannels}, {"highlights", ofChannels}, {"seen_markers", ofChannels},
+		{"logs", ofChannels}, {"highlights", ofChannels}, {"seen_markers", ofChannels},
 		{"private_chats", ofConn},
 	})
 }
@@ -234,7 +234,7 @@ func (d *DB) PruneStaleSeen(ctx context.Context) (int64, error) {
 }
 
 // DeleteUserData deletes user id, and so (the keys cascade) everything of
-// theirs: connections, their logs, archive, highlights, seen markers and private chats,
+// theirs: connections, their logs, highlights, seen markers and private chats,
 // prefs, web push subscriptions and logins. It returns a delete change for
 // each connection, to announce once this has returned, and the rows deleted
 // per table. ErrNotFound if there is no such user.
@@ -285,7 +285,7 @@ func (d *DB) deleteUser(ctx context.Context, id string) ([]ConnectionChange, map
 }
 
 // DeleteConnectionData deletes connection id, and so (the keys cascade) its
-// logs, archive, highlights, seen markers and private chats. It returns the
+// logs, highlights, seen markers and private chats. It returns the
 // connection's delete change and the rows deleted per table. ErrNotFound if
 // there is no such connection.
 func (d *DB) DeleteConnectionData(ctx context.Context, id string) (changes []ConnectionChange, counts map[string]int64, err error) {
@@ -326,7 +326,7 @@ func (d *DB) deleteConnection(ctx context.Context, id string) ([]ConnectionChang
 }
 
 // deadlockTries is how many times a delete runs before a deadlock (with the
-// archiver, say, moving the same rows) is returned as an error.
+// logger, say, inserting rows) is returned as an error.
 const deadlockTries = 3
 
 // retryDeadlock runs f again, 100ms later, when it lost a deadlock.

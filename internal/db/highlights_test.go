@@ -52,7 +52,7 @@ func TestMigration5CopiesHighlights(t *testing.T) {
 }
 
 // The list reads the highlights table: a highlight whose log row was
-// archived is still listed, and a log row's flag alone doesn't list it.
+// deleted is still listed, and a log row's flag alone doesn't list it.
 func TestHighlightsOutliveLogs(t *testing.T) {
 	d := testenv.Postgres(t)
 	a := testenv.AddUser(t, d, "alice")
@@ -67,7 +67,7 @@ func TestHighlightsOutliveLogs(t *testing.T) {
 		t.Fatalf("Highlights = %v, %v; want 2, 1", ids(got, uid), err)
 	}
 	if !got[1].Highlight || got[1].ConnectionId != "c1" || string(got[1].Message) == "" {
-		t.Errorf("archived one = %+v", got[1])
+		t.Errorf("deleted one = %+v", got[1])
 	}
 }
 

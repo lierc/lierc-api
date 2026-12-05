@@ -9,8 +9,10 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/lierc/lierc-api/internal/archive"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lierc/lierc-api/internal/db"
 	"github.com/lierc/lierc-api/internal/testenv"
 )
@@ -108,21 +110,6 @@ func TestChannelLogsAndBefore(t *testing.T) {
 	for i := int64(1); i <= 6; i++ {
 		msgRow(t, d, i, "c1", a, "#a", fmt.Sprint("m", i), false, false, "2020-01-01")
 	}
-	o := archive.Options{Keep: 2, Block: 2}
-	for n := 0; ; n++ {
-		_, ok, err := archive.MoveBlock(ctx, d, archive.Channel{Connection: "c1", Channel: "#a"}, o)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !ok || n > 10 {
-			break
-		}
-	}
-	var left int
-	d.Pool.QueryRow(ctx, `SELECT count(*) FROM logs`).Scan(&left)
-	if left != 2 {
-		t.Fatalf("%d rows left in log, want 2 (archive didn't run)", left)
-	}
 	got, err := d.ChannelLogs(ctx, "c1", "#a", 5)
 	if err != nil || !eq(ids(got, mid), []int64{6, 5, 4, 3, 2}) {
 		t.Errorf("ChannelLogs = %v, %v", ids(got, mid), err)
@@ -133,7 +120,7 @@ func TestChannelLogsAndBefore(t *testing.T) {
 	}
 	var m struct{ Params []string }
 	if json.Unmarshal(got[0].Message, &m) != nil || m.Params[1] != "m2" {
-		t.Errorf("archived message = %s", got[0].Message)
+		t.Errorf("message = %s", got[0].Message)
 	}
 }
 
@@ -201,6 +188,166 @@ func TestChannelDateLimit(t *testing.T) {
 	}
 }
 
+// lockLogs holds an exclusive lock on logs until the test ends, so a
+// query reading logs waits.
+func lockLogs(t *testing.T, d *db.DB) {
+	t.Helper()
+	tx, err := d.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tx.Rollback(context.Background()) })
+	if _, err := tx.Exec(ctx, `LOCK TABLE logs IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A date search that runs past ChannelDateTimeout is canceled with
+// ErrChannelDateTimeout, whatever its filters; one whose caller goes away
+// ends with the caller's error, not that one.
+func TestChannelDateTimeout(t *testing.T) {
+	d := testenv.Postgres(t)
+	a := testenv.AddUser(t, d, "alice")
+	testenv.AddConnection(t, d, "c1", a, "{}")
+	msgRow(t, d, 1, "c1", a, "#a", "x", false, false, "2026-01-02 10:00")
+	old := db.ChannelDateTimeout
+	t.Cleanup(func() { db.ChannelDateTimeout = old })
+	db.ChannelDateTimeout = 100 * time.Millisecond
+	lockLogs(t, d)
+	text, sender := "x", "bob"
+	for _, f := range []struct{ text, sender *string }{{nil, nil}, {&text, nil}, {nil, &sender}, {&text, &sender}} {
+		start := time.Now()
+		_, err := d.ChannelDate(ctx, "c1", "#a", "2026-01-01", "2026-01-03", "UTC", f.text, f.sender, 10)
+		if !errors.Is(err, db.ErrChannelDateTimeout) {
+			t.Errorf("text %v sender %v: err = %v, want ErrChannelDateTimeout", f.text != nil, f.sender != nil, err)
+		}
+		if took := time.Since(start); took > 5*time.Second {
+			t.Errorf("took %v", took)
+		}
+	}
+
+	db.ChannelDateTimeout = time.Minute
+	c, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer cancel()
+	_, err := d.ChannelDate(c, "c1", "#a", "2026-01-01", "2026-01-03", "UTC", nil, nil, 10)
+	if err == nil || errors.Is(err, db.ErrChannelDateTimeout) {
+		t.Errorf("caller gone: err = %v, want the caller's error", err)
+	}
+}
+
+// ChannelDateTimeout is 25 s: Fastly's first_byte_timeout is 30 s, so a
+// 30 s limit would always show as Fastly's 503, not the API's message.
+func TestChannelDateTimeoutDefault(t *testing.T) {
+	if db.ChannelDateTimeout != 25*time.Second {
+		t.Errorf("ChannelDateTimeout = %v, want 25s", db.ChannelDateTimeout)
+	}
+}
+
+// The date search's query keeps the shape its measured performance depends
+// on: with text, ORDER BY id + 0 (ordered by plain id, Postgres may walk
+// the channel's id index parsing every row's text: 2.8-16 s on the busiest
+// channel, against under a second through the text index); without,
+// ORDER BY id; only the filters that are set, never "$n IS NULL OR ...".
+// Arguments are the five fixed ones, then text, then sender, then the
+// limit last.
+func TestChannelDateQueryShape(t *testing.T) {
+	text, sender := "word", "bob"
+	for _, c := range []struct {
+		name         string
+		text, sender *string
+		order        string
+		textPh       string
+		senderPh     string
+		limitPh      string
+		args         []any
+	}{
+		{"neither", nil, nil, "ORDER BY id\n", "", "", "$6", []any{"c1", "#a", "2026-01-01", "2026-01-03", "UTC", 10}},
+		{"text", &text, nil, "ORDER BY id + 0\n", "$6", "", "$7", []any{"c1", "#a", "2026-01-01", "2026-01-03", "UTC", "word", 10}},
+		{"sender", nil, &sender, "ORDER BY id\n", "", "$6", "$7", []any{"c1", "#a", "2026-01-01", "2026-01-03", "UTC", "bob", 10}},
+		{"both", &text, &sender, "ORDER BY id + 0\n", "$6", "$7", "$8", []any{"c1", "#a", "2026-01-01", "2026-01-03", "UTC", "word", "bob", 10}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			sql, args := db.ChannelDateQuery("c1", "#a", "2026-01-01", "2026-01-03", "UTC", c.text, c.sender, 10)
+			if strings.Count(sql, "ORDER BY") != 1 || !strings.Contains(sql, c.order) {
+				t.Errorf("order: want %q in\n%s", c.order, sql)
+			}
+			if strings.Contains(strings.ToUpper(sql), "IS NULL") {
+				t.Errorf("IS NULL in\n%s", sql)
+			}
+			for _, w := range []struct{ ph, clause string }{
+				{c.textPh, "@@ websearch_to_tsquery(%s::text)"},
+				{c.senderPh, "->>'Name' = %s::text"},
+				{c.limitPh, "LIMIT %s::int"},
+			} {
+				if w.ph == "" {
+					if strings.Contains(sql, w.clause[:strings.Index(w.clause, "%s")]) {
+						t.Errorf("filter %q present though unset in\n%s", w.clause, sql)
+					}
+					continue
+				}
+				if want := fmt.Sprintf(w.clause, w.ph); !strings.Contains(sql, want) {
+					t.Errorf("want %q in\n%s", want, sql)
+				}
+			}
+			if fmt.Sprint(args) != fmt.Sprint(c.args) {
+				t.Errorf("args = %v, want %v", args, c.args)
+			}
+		})
+	}
+}
+
+// planCacheModeTracer records plan_cache_mode as the session has it when
+// the date search's query starts.
+type planCacheModeTracer struct {
+	seen []string
+	err  error
+}
+
+func (tr *planCacheModeTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.HasPrefix(data.SQL, "SELECT id, message::text") {
+		var mode string
+		if err := conn.QueryRow(ctx, `SELECT current_setting('plan_cache_mode')`).Scan(&mode); err != nil {
+			tr.err = err
+		}
+		tr.seen = append(tr.seen, mode)
+	}
+	return ctx
+}
+
+func (tr *planCacheModeTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// The date search runs with plan_cache_mode force_custom_plan, for its
+// transaction only: pgx prepares and caches statements, and a generic plan
+// doesn't see the dates or the text, which could undo the measured plans.
+func TestChannelDateForcesCustomPlan(t *testing.T) {
+	d := testenv.Postgres(t)
+	a := testenv.AddUser(t, d, "alice")
+	testenv.AddConnection(t, d, "c1", a, "{}")
+	msgRow(t, d, 1, "c1", a, "#a", "x", false, false, "2026-01-02 10:00")
+	cfg := d.Pool.Config()
+	tr := &planCacheModeTracer{}
+	cfg.ConnConfig.Tracer = tr
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	traced := &db.DB{Pool: &db.Pool{Pool: pool}}
+
+	text := "x"
+	if _, err := traced.ChannelDate(ctx, "c1", "#a", "2026-01-01", "2026-01-03", "UTC", &text, nil, 10); err != nil {
+		t.Fatal(err)
+	}
+	if tr.err != nil || len(tr.seen) != 1 || tr.seen[0] != "force_custom_plan" {
+		t.Errorf("plan_cache_mode during the query = %v (error %v), want [force_custom_plan]", tr.seen, tr.err)
+	}
+	// SET LOCAL: the connection goes back to the default
+	var after string
+	if err := pool.QueryRow(ctx, `SELECT current_setting('plan_cache_mode')`).Scan(&after); err != nil || after != "auto" {
+		t.Errorf("plan_cache_mode after = %q (%v), want auto", after, err)
+	}
+}
+
 // msgidRow inserts log row id on conn in channel: command with IRC msgid.
 // backfill runs migration 0008's SQL, which maps the logs rows that have no
 // message_ids row (logged before 0007); it may run again, as here. It
@@ -265,22 +412,6 @@ func TestMessageByMsgid(t *testing.T) {
 	}
 }
 
-// A pre-0007 message, mapped by 0008, is still found once archived.
-func TestMessageByMsgidArchived(t *testing.T) {
-	d := testenv.Postgres(t)
-	ctx := context.Background()
-	a := testenv.AddUser(t, d, "alice")
-	testenv.AddConnection(t, d, "c1", a, "{}")
-	msgidRow(t, d, 1, "c1", a, "#a", "PRIVMSG", "m1")
-	msgidRow(t, d, 2, "c1", a, "#a", "PRIVMSG", "m2")
-	backfill(t, d)
-	if _, ok, err := archive.MoveBlock(ctx, d, archive.Channel{Connection: "c1", Channel: "#a"}, archive.Options{Keep: 1, Block: 1}); !ok || err != nil {
-		t.Fatalf("archive: %v %v", ok, err)
-	}
-	wantFound(t, d, "c1", "m1", 1)
-	wantFound(t, d, "c1", "m2", 2)
-}
-
 // logged logs a PRIVMSG with msgid on conn in channel through InsertLog,
 // so message_ids is filled as in production, and returns its id.
 func logged(t *testing.T, d *db.DB, conn, channel, msgid string) int64 {
@@ -294,19 +425,6 @@ func logged(t *testing.T, d *db.DB, conn, channel, msgid string) int64 {
 	return id
 }
 
-func archiveAll(t *testing.T, d *db.DB, conn, channel string, keep, block int) {
-	t.Helper()
-	for n := 0; n < 20; n++ {
-		_, ok, err := archive.MoveBlock(context.Background(), d, archive.Channel{Connection: conn, Channel: channel}, archive.Options{Keep: keep, Block: block})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !ok {
-			return
-		}
-	}
-}
-
 func wantFound(t *testing.T, d *db.DB, conn, msgid string, id int64) {
 	t.Helper()
 	m, ok, err := d.MessageByMsgid(context.Background(), conn, msgid)
@@ -314,40 +432,6 @@ func wantFound(t *testing.T, d *db.DB, conn, msgid string, id int64) {
 	if err != nil || !ok || m.MessageId != id || json.Unmarshal(m.Message, &got) != nil || got.Tags.Msgid != msgid || m.ConnectionId != conn {
 		t.Errorf("%s %s: %d %v %v %s, want id %d", conn, msgid, m.MessageId, ok, err, m.Message, id)
 	}
-}
-
-// An original that has been archived is found through message_ids.
-func TestMessageByMsgidAfterArchiving(t *testing.T) {
-	d := testenv.Postgres(t)
-	a := testenv.AddUser(t, d, "alice")
-	testenv.AddConnection(t, d, "c1", a, "{}")
-	id1, id2, id3 := logged(t, d, "c1", "#a", "m1"), logged(t, d, "c1", "#a", "m2"), logged(t, d, "c1", "#a", "m3")
-	archiveAll(t, d, "c1", "#a", 1, 2)
-	if n := count(t, d, "logs"); n != 1 {
-		t.Fatalf("%d rows left in logs, want 1", n)
-	}
-	wantFound(t, d, "c1", "m1", id1)
-	wantFound(t, d, "c1", "m2", id2)
-	wantFound(t, d, "c1", "m3", id3)
-}
-
-// Blocks are per channel: an archived message is read from its own
-// channel's block, with other channels' ids interleaved.
-func TestMessageByMsgidOtherChannelsBlock(t *testing.T) {
-	d := testenv.Postgres(t)
-	a := testenv.AddUser(t, d, "alice")
-	testenv.AddConnection(t, d, "c1", a, "{}")
-	var ids = map[string]int64{}
-	for i := 0; i < 4; i++ {
-		for _, ch := range []string{"#a", "#b"} {
-			k := fmt.Sprintf("%s-%d", ch[1:], i)
-			ids[k] = logged(t, d, "c1", ch, k)
-		}
-	}
-	archiveAll(t, d, "c1", "#a", 1, 3)
-	archiveAll(t, d, "c1", "#b", 1, 3)
-	wantFound(t, d, "c1", "b-1", ids["b-1"])
-	wantFound(t, d, "c1", "a-2", ids["a-2"])
 }
 
 // Two connections (two lierc users) log the same msgid: each gets its own.
@@ -405,59 +489,6 @@ func TestBackfillMessageIDs(t *testing.T) {
 	}
 }
 
-// The archive read goes straight to its block through the last_id index,
-// with a realistic number of blocks and no planner settings changed: one
-// probe, not every block of the channel (the plan production showed for
-// first_id <= id AND last_id >= id was a scan of all 3,010 of #lobsters').
-func TestMessageByLogIDOneBlock(t *testing.T) {
-	d := testenv.Postgres(t)
-	ctx := context.Background()
-	a := testenv.AddUser(t, d, "alice")
-	testenv.AddConnection(t, d, "c1", a, "{}")
-	// 300 blocks of 500 ids in #a (and as many in #b), as lctl archive makes
-	for _, ch := range []string{"#a", "#b"} {
-		exec(t, d, `INSERT INTO log_archives (channel_id, first_id, last_id, min_time, max_time, count, messages)
-			SELECT test_channel_id('c1', $1), g * 1000 + o + 1, g * 1000 + o + 500, now(), now(), 500,
-			  json_build_array(json_build_object('id', g * 1000 + o + 250, 'time', 0, 'highlight', false,
-			    'message', json_build_object('Command', 'PRIVMSG', 'Params', json_build_array($1::text, 'x'))))
-			FROM generate_series(0, 299) g, (SELECT CASE WHEN $1 = '#a' THEN 0 ELSE 500 END AS o) off`, ch)
-	}
-	exec(t, d, `ANALYZE log_archives`)
-	var idx string
-	if err := d.Pool.QueryRow(ctx, `SELECT indexname FROM pg_indexes WHERE indexname = 'log_archives_channel_id_last_id_idx'`).Scan(&idx); err != nil {
-		t.Fatal(err)
-	}
-	for _, id := range []int{250, 150250, 299250} { // the oldest, a middle and the newest block
-		sql, args, err := db.BlockHoldingSQL(testenv.ChannelID(t, d, "c1", "#a"), int32(id))
-		if err != nil {
-			t.Fatal(err)
-		}
-		rows, err := d.Pool.Query(ctx, "EXPLAIN (ANALYZE, COSTS OFF) "+sql, args...)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var plan string
-		for rows.Next() {
-			var line string
-			if err := rows.Scan(&line); err != nil {
-				t.Fatal(err)
-			}
-			plan += line + "\n"
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(plan, "Index Scan") || !strings.Contains(plan, idx) || strings.Contains(plan, "Rows Removed by Filter: 2") {
-			t.Errorf("id %d: the archive read isn't one probe of %s:\n%s", id, idx, plan)
-		}
-	}
-	m, ok, err := d.MessageByMsgid(ctx, "c1", "nope")
-	if ok || err != nil {
-		t.Errorf("unknown msgid: %v %v %v", m, ok, err)
-	}
-}
-
 // The lookups use their indexes.
 func TestMessageByMsgidIndexes(t *testing.T) {
 	d := testenv.Postgres(t)
@@ -469,7 +500,6 @@ func TestMessageByMsgidIndexes(t *testing.T) {
 	}
 	exec(t, d, `INSERT INTO message_ids (channel_id, msgid, log_id) SELECT (SELECT id FROM channels LIMIT 1), 'g' || g, g + 100000 FROM generate_series(1, 3000) g`)
 	exec(t, d, `ANALYZE message_ids`)
-	exec(t, d, `ANALYZE log_archives`)
 	plan := func(sql string, args ...any) string {
 		rows, err := d.Pool.Query(ctx, "EXPLAIN "+sql, args...)
 		if err != nil {
@@ -493,45 +523,12 @@ func TestMessageByMsgidIndexes(t *testing.T) {
 	if p := plan(lookup, largs...); !strings.Contains(p, "message_ids_msgid_idx") {
 		t.Errorf("message_ids lookup doesn't use message_ids_msgid_idx:\n%s", p)
 	}
-	var idx string
-	d.Pool.QueryRow(ctx, `SELECT indexname FROM pg_indexes WHERE indexname = 'log_archives_channel_id_last_id_idx'`).Scan(&idx)
-	// the archive is tiny here, so a sequential scan is the cheaper plan;
-	// what matters is that the query can use the index at all
-	c, err := d.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Release()
-	if _, err := c.Exec(ctx, "SET enable_seqscan = off"); err != nil {
-		t.Fatal(err)
-	}
-	defer c.Exec(ctx, "RESET enable_seqscan")
-	bsql, bargs, err := db.BlockHoldingSQL(testenv.ChannelID(t, d, "c1", "#a"), 3)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rows, err := c.Query(ctx, "EXPLAIN "+bsql, bargs...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var p string
-	for rows.Next() {
-		var line string
-		rows.Scan(&line)
-		p += line + "\n"
-	}
-	rows.Close()
-	if idx == "" || !strings.Contains(p, idx) {
-		t.Errorf("message_by_log_id can't use %q:\n%s", idx, p)
-	}
 }
 
-// Backlog pages across logs and the archive match a brute-force answer —
-// every id of the channel below before, newest first, the first limit —
-// for every before and limit, with two channels' ids interleaved, several
-// archive blocks (one straddling before), and the newest rows left in
-// logs. A characterization of channel_logs(_before) before they moved to
-// Go.
+// Backlog pages match a brute-force answer — every id of the channel
+// below before, newest first, the first limit — for every before and
+// limit, with two channels' ids interleaved. A characterization of
+// channel_logs(_before) before they moved to Go.
 func TestChannelLogsPaging(t *testing.T) {
 	d := testenv.Postgres(t)
 	ctx := context.Background()
@@ -545,13 +542,6 @@ func TestChannelLogsPaging(t *testing.T) {
 				all = append(all, id)
 			}
 		}
-	}
-	archiveAll(t, d, "c1", "#a", 3, 5)
-	archiveAll(t, d, "c1", "#b", 3, 5)
-	// 6 full blocks of 5 per channel; 7 each left in logs (the newest 3,
-	// and 4 short of a block)
-	if n := count(t, d, "logs"); n != 14 {
-		t.Fatalf("%d rows left in logs, want 14", n)
 	}
 	want := func(before int64, limit int) []int64 {
 		out := []int64{}

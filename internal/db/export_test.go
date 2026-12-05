@@ -15,11 +15,6 @@ func SetListenPing(d time.Duration) func() {
 	return func() { listenPing = old }
 }
 
-// BlockHoldingSQL is the archive block lookup's SQL, for EXPLAIN in tests.
-func BlockHoldingSQL(ch, id int32) (string, []any, error) {
-	return blockHoldingQuery(ch, id).ToSql()
-}
-
 // MessageIDsLookupSQL is the message_ids lookup's SQL, for EXPLAIN in tests.
 func MessageIDsLookupSQL(conn, msgid string) (string, []any, error) {
 	return messageIDsLookup(conn, msgid).ToSql()
@@ -37,4 +32,9 @@ func LogSinceSQL(user string, after int32) (string, []any, error) {
 
 func HighlightsSQL(user string, before *int32, limit int) (string, []any, error) {
 	return highlightsQuery(user, before, limit).ToSql()
+}
+
+// ChannelDateQuery is ChannelDate's SQL and arguments, for the shape test.
+func ChannelDateQuery(conn, channel, from, to, tz string, text, sender *string, limit int) (string, []any) {
+	return channelDateQuery(conn, channel, from, to, tz, text, sender, limit)
 }

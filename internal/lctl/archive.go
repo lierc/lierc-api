@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -12,38 +11,37 @@ import (
 	"github.com/lierc/lierc-api/internal/archive"
 )
 
-const archiveUsage = `archive [--move] [--status-only] [--keep N] [--block N] [--connection ID[,ID...]]
+const archiveUsage = `archive [--move] [--keep N] [--block N] [--connection ID[,ID...]]
         [--pause DURATION (1s)] [--budget DURATION (30m)] [--max-blocks N]
 
-Moves old log rows into compressed archive blocks (log_archives). Per
-connection and channel it keeps the newest --keep (default 1000) messages,
-however old, and moves the rest, oldest first, in full blocks of --block
-messages; fewer than a block are left for later. A status window is different: its old messages
-are deleted, in batches of --block, and never archived. Without --move it's
-a dry run that lists the channels with a block or more to move and the
-status windows with old messages to delete, without counting them (counting
-reads every archivable row, which is slow on a large backlog).
+Deletes status windows' old messages: per connection, each status window
+(status, and names starting with *, like ZNC's *status) keeps its newest
+--keep (default 1000) messages, however old, and loses the rest, oldest
+first, in batches of --block (default 500). Other channels are never
+touched. Without --move it's a dry run that lists the status windows with
+old messages to delete, without counting them.
 
---status-only only deletes the status windows' old messages and never moves a
-block.
+--status-only is accepted and does nothing: deleting status windows' old
+messages is all archive does.
 
 --connection limits it to these connections (default all). --pause waits
-after each block (default 1s; 0: no wait). --budget stops starting new blocks
-after that long (default 30m; 0: no limit) and --max-blocks after that many blocks, status batches included
-(0: no limit); run it again to carry on. Ctrl-C stops between blocks.
+after each batch (default 1s; 0: no wait). --budget stops starting new
+batches after that long (default 30m; 0: no limit) and --max-blocks after
+that many batches (0: no limit); run it again to carry on. Ctrl-C stops
+between batches.
 
-Each block gets a line: connection, channel, first-last message id, count
-(status batches end in "deleted"). Run only one archive at a time.`
+Each batch gets a line: connection, status window, first-last message id,
+count, "deleted". Run only one archive at a time.`
 
 func archiveCmd(ctx context.Context, env *Env, args []string) error {
 	fs := NewFlags(env, "archive", archiveUsage)
-	move := fs.Bool("move", false, "move the rows (otherwise only list what would move)")
-	statusOnly := fs.Bool("status-only", false, "only delete old status window messages, never move a block")
-	keep := fs.Int("keep", 1000, "newest messages to keep in each channel")
-	block := fs.Int("block", 500, "messages per block")
-	pause := fs.Duration("pause", time.Second, "how long to wait between blocks (0: none)")
-	budget := fs.Duration("budget", 30*time.Minute, "stop starting new blocks after this long (0: no limit)")
-	maxBlocks := fs.Int("max-blocks", 0, "stop after this many blocks (0: no limit)")
+	move := fs.Bool("move", false, "delete the messages (otherwise only list the status windows)")
+	fs.Bool("status-only", false, "does nothing; kept so older invocations still run")
+	keep := fs.Int("keep", 1000, "newest messages to keep in each status window")
+	block := fs.Int("block", 500, "messages per batch")
+	pause := fs.Duration("pause", time.Second, "how long to wait between batches (0: none)")
+	budget := fs.Duration("budget", 30*time.Minute, "stop starting new batches after this long (0: no limit)")
+	maxBlocks := fs.Int("max-blocks", 0, "stop after this many batches (0: no limit)")
 	conns := fs.String("connection", "", "only these connection ids, comma separated (default all)")
 	if err := Parse(fs, args); err != nil {
 		return err
@@ -73,36 +71,22 @@ func archiveCmd(ctx context.Context, env *Env, args []string) error {
 	if err != nil {
 		return err
 	}
-	if *statusOnly {
-		cands = slices.DeleteFunc(cands, func(c archive.Channel) bool { return !c.Status })
-	}
 	out := env.Stdout
 
 	if !*move {
-		channels, windows := 0, 0
 		for _, c := range cands {
-			if c.Status {
-				fmt.Fprintf(out, "%s %s to delete\n", c.Connection, c.Channel)
-				windows++
-				continue
-			}
-			fmt.Fprintf(out, "%s %s\n", c.Connection, c.Channel)
-			channels++
+			fmt.Fprintf(out, "%s %s to delete\n", c.Connection, c.Channel)
 		}
-		if *statusOnly {
-			fmt.Fprintf(out, "would delete from %d status window(s)\n", windows)
-		} else {
-			fmt.Fprintf(out, "would archive %d channel(s); would delete from %d status window(s)\n", channels, windows)
-		}
+		fmt.Fprintf(out, "would delete from %d status window(s)\n", len(cands))
 		if len(cands) > 0 {
 			fmt.Fprintln(out, "run again with --move to do it")
 		}
 		return nil
 	}
 
-	blocks, msgs, status := 0, 0, 0
+	deleted := 0
 	totals := func() {
-		fmt.Fprintf(out, "moved %d block(s), %d message(s); deleted %d status message(s)\n", blocks, msgs, status)
+		fmt.Fprintf(out, "deleted %d status message(s)\n", deleted)
 	}
 	started := env.now()
 	done := 0
@@ -115,20 +99,11 @@ loop:
 				stopErr, stopped = err, "interrupted"
 				break loop
 			}
-			now := env.now()
-			if *budget > 0 && now.Sub(started) >= *budget {
+			if *budget > 0 && env.now().Sub(started) >= *budget {
 				stopped = "budget spent"
 				break loop
 			}
-			o := opts
-			var b archive.Block
-			var more bool
-			var err error
-			if c.Status {
-				b, more, err = archive.DropStatus(ctx, env.Store, c, o)
-			} else {
-				b, more, err = archive.MoveBlock(ctx, env.Store, c, o)
-			}
+			b, more, err := archive.DropStatus(ctx, env.Store, c, opts)
 			if deletedMeanwhile(err) {
 				fmt.Fprintf(out, "skipped %s %s: deleted meanwhile\n", c.Connection, c.Channel)
 				break
@@ -142,19 +117,13 @@ loop:
 				break
 			}
 			done++
-			if c.Status {
-				fmt.Fprintf(out, "%s %s %d-%d %d deleted\n", b.Connection, b.Channel, b.FirstID, b.LastID, b.Count)
-				status += b.Count
-			} else {
-				fmt.Fprintf(out, "%s %s %d-%d %d\n", b.Connection, b.Channel, b.FirstID, b.LastID, b.Count)
-				blocks++
-				msgs += b.Count
-			}
+			fmt.Fprintf(out, "%s %s %d-%d %d deleted\n", b.Connection, b.Channel, b.FirstID, b.LastID, b.Count)
+			deleted += b.Count
 			if *maxBlocks > 0 && done >= *maxBlocks {
 				stopped = fmt.Sprintf("--max-blocks %d reached", *maxBlocks)
 				break loop
 			}
-			// counts are capped at a block, so it can't tell which block
+			// counts are capped at a batch, so it can't tell which batch
 			// is the last; it pauses after each one
 			if *pause > 0 {
 				if err := env.Sleep(ctx, *pause); err != nil {
@@ -198,8 +167,8 @@ func connectionIDs(ctx context.Context, env *Env, value string) ([]string, error
 	return ids, nil
 }
 
-// deletedMeanwhile reports whether err is a block's connection being
-// deleted while the archive or unarchive ran: the block fails its key check (23503), or
+// deletedMeanwhile reports whether err is a batch's connection being
+// deleted while the archive ran: the batch fails its key check (23503), or
 // deadlocks with the delete's cascade (40P01).
 func deletedMeanwhile(err error) bool {
 	var pgErr *pgconn.PgError

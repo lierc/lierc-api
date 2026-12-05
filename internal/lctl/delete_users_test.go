@@ -10,12 +10,6 @@ import (
 	"testing"
 )
 
-// addArchive adds an archive row for a connection.
-func addArchive(h *harness, user, conn string) {
-	h.exec(`INSERT INTO log_archives (channel_id, first_id, last_id, min_time, max_time, count, messages)
-	  VALUES (test_channel_id($1, '#a'), 1, 2, now(), now(), 2, '[]')`, conn)
-}
-
 // seedUser adds a user with two connections and a row in every table.
 func seedUser(h *harness, name string) string {
 	u := h.user(name)
@@ -57,16 +51,8 @@ func TestDeleteUsersDelete(t *testing.T) {
 	h := newHarness(t)
 	u := seedUser(h, "ann")
 	other := seedUser(h, "bob")
-	addArchive(h, u, "ann1")
-	addArchive(h, other, "bob1")
 	if err := h.run("delete-users", "--delete", "--settle", "2", u); err != nil {
 		t.Fatal(err)
-	}
-	if n := h.count(`SELECT count(*) FROM log_archives_v WHERE connection_id IN ('ann1', 'ann2')`); n != 0 {
-		t.Errorf("%d archive rows left for the deleted user", n)
-	}
-	if n := h.count(`SELECT count(*) FROM log_archives_v WHERE connection_id = 'bob1'`); n != 1 {
-		t.Errorf("other user has %d archive rows, want 1", n)
 	}
 	h.has(u+": deleted\n", "deleted 1 user(s), skipped 0\n")
 	if n := h.userRows(u, "ann1", "ann2"); n != 0 {

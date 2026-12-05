@@ -353,8 +353,8 @@ func TestEmbeddedMigrationsApply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !tableExists(t, d, "log_archives") {
-		t.Error("no log_archives table")
+	if !tableExists(t, d, "logs") {
+		t.Error("no logs table")
 	}
 	if got, want := recorded(t, d), embeddedMigrations(t); !sameApplied(got, want...) {
 		t.Errorf("recorded %v, want %v", got, want)

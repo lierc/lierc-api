@@ -267,15 +267,13 @@ func createTemplate(ctx context.Context) error {
 // fixtureSQL is added to the template after the migrations: what test
 // fixtures use and the app doesn't. test_channel_id(conn, channel) is the
 // channels row of a conversation, made if missing, so a fixture inserting
-// into logs, log_archives, highlights or seen_markers by hand can give its
-// rows their channel_id in the same statement (set-based ones too). The
-// views logs_v, log_archives_v, highlights_v and seen_markers_v are those
+// into logs, highlights or seen_markers by hand can give its rows their
+// channel_id in the same statement (set-based ones too). The views logs_v,
+// highlights_v and seen_markers_v are those
 // tables with their conversation's connection_id, channel and owner's
 // user_id, for tests checking where rows are.
 const fixtureSQL = `CREATE VIEW logs_v AS SELECT x.*, c.connection_id, c.channel, o.user_id
   FROM logs x JOIN channels c ON c.id = x.channel_id JOIN connections o ON o.id = c.connection_id;
-CREATE VIEW log_archives_v AS SELECT x.*, c.connection_id, c.channel, o.user_id
-  FROM log_archives x JOIN channels c ON c.id = x.channel_id JOIN connections o ON o.id = c.connection_id;
 CREATE VIEW highlights_v AS SELECT x.*, c.connection_id, c.channel, o.user_id
   FROM highlights x JOIN channels c ON c.id = x.channel_id JOIN connections o ON o.id = c.connection_id;
 CREATE VIEW seen_markers_v AS SELECT x.*, c.connection_id, c.channel, o.user_id
@@ -412,8 +410,8 @@ func AddConnection(t testing.TB, d *db.DB, id, user, config string) {
 }
 
 // EnsureConnection adds connection conn, owned by user, and the user,
-// unless they exist, on the main liercd like AddConnection: log, archive
-// and seen rows inserted by hand need their connection, and their user_id
+// unless they exist, on the main liercd like AddConnection: log and seen
+// rows inserted by hand need their connection, and their user_id
 // must be its owner (the (connection_id, user_id) keys of migration 4).
 func EnsureConnection(t testing.TB, d *db.DB, conn, user string) {
 	t.Helper()

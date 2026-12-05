@@ -18,8 +18,8 @@ func (a *api) search(mux *http.ServeMux) {
 }
 
 // dateLimit is the most messages a date search sends: the oldest, with
-// truncated set when there were more. (31 days of a busy channel can be
-// tens of thousands, more than a page can show.)
+// truncated set when there were more. (A busy channel's month can be tens
+// of thousands, more than a page can show.)
 var dateLimit = 5000
 
 // dateWriteTimeout is how long writing a date search's response may take
@@ -36,13 +36,13 @@ var channelDate = db.Store.ChannelDate
 
 var dateShape = regexp.MustCompile(`^\d{4}-\d\d-\d\d$`)
 
-// day is d as a strict YYYY-MM-DD real calendar date.
-func day(d string) (time.Time, bool) {
+// isDay reports whether d is a strict YYYY-MM-DD real calendar date.
+func isDay(d string) bool {
 	if !dateShape.MatchString(d) {
-		return time.Time{}, false
+		return false
 	}
-	t, err := time.Parse("2006-01-02", d)
-	return t, err == nil
+	_, err := time.Parse("2006-01-02", d)
+	return err == nil
 }
 
 // optional is q's value for name, nil when missing or empty.
@@ -60,14 +60,8 @@ func optional(r *http.Request, name string) *string {
 // "truncated": bool}.
 func (a *api) dateSearch(w http.ResponseWriter, r *http.Request, user, id string) {
 	fromS, toS := r.PathValue("from"), r.PathValue("to")
-	from, ok1 := day(fromS)
-	to, ok2 := day(toS)
-	if !ok1 || !ok2 {
+	if !isDay(fromS) || !isDay(toS) {
 		respond.Error(w, http.StatusBadRequest, "Dates must be YYYY-MM-DD")
-		return
-	}
-	if to.Sub(from) > 30*24*time.Hour {
-		respond.Error(w, http.StatusBadRequest, "Search at most 31 days at a time")
 		return
 	}
 	// the zone the dates are days in: the browser's, UTC for older pages
@@ -78,6 +72,10 @@ func (a *api) dateSearch(w http.ResponseWriter, r *http.Request, user, id string
 	ms, err := channelDate(a.db, r.Context(), id, channel(r), fromS, toS, tz, optional(r, "text"), optional(r, "sender"), dateLimit+1)
 	if errors.Is(err, db.ErrUnknownTimeZone) {
 		respond.Error(w, http.StatusBadRequest, fmt.Sprintf("Unknown time zone '%s'", tz))
+		return
+	}
+	if errors.Is(err, db.ErrChannelDateTimeout) {
+		respond.Error(w, http.StatusBadRequest, "This search took too long; try a narrower date range or more specific words")
 		return
 	}
 	if err != nil {

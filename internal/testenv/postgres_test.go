@@ -5,8 +5,7 @@ import (
 	"testing"
 )
 
-// The template database is built by the migrations, compression lz4 and
-// all: the tests' Postgres is production's version, with lz4.
+// The template database is built by the migrations.
 func TestTemplateIsMigrated(t *testing.T) {
 	d := Postgres(t)
 	ctx := context.Background()
@@ -27,14 +26,5 @@ func TestTemplateIsMigrated(t *testing.T) {
 	}
 	if len(versions) == 0 || versions[0] != 1 {
 		t.Errorf("schema_migrations versions = %v, want them to start at 1", versions)
-	}
-	var compression string
-	err = d.Pool.QueryRow(ctx, `SELECT attcompression::text FROM pg_attribute
-		WHERE attrelid = 'log_archives'::regclass AND attname = 'messages'`).Scan(&compression)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if compression != "l" {
-		t.Errorf("log_archives.messages compression = %q, want l (lz4)", compression)
 	}
 }

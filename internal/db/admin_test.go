@@ -145,8 +145,6 @@ func seedCounts(t *testing.T, d *db.DB) (user, conn string) {
 	testenv.AddLog(t, d, 2, conn, user)
 	testenv.AddLog(t, d, 4, "otherc", other)
 	exec(t, d, `INSERT INTO highlights (channel_id, id, time, message) VALUES (test_channel_id('conn1', '#a'), 1, now(), '{}'), (test_channel_id('otherc', '#a'), 4, now(), '{}')`)
-	exec(t, d, `INSERT INTO log_archives (channel_id, first_id, last_id, min_time, max_time, count, messages)
-	  VALUES (test_channel_id('conn1', '#a'), 1, 1, now(), now(), 1, '[]')`)
 	exec(t, d, `INSERT INTO seen_markers (channel_id, message_id) VALUES (test_channel_id('conn1', '#a'), 1), (test_channel_id('conn2', '#a'), 1), (test_channel_id('otherc', '#a'), 1)`)
 	exec(t, d, `INSERT INTO private_chats (connection_id, nick, time) VALUES ('conn1', 'n', now()), ('otherc', 'n', now())`)
 	exec(t, d, `INSERT INTO prefs (user_id, name, value) VALUES ('`+user+`', 'p', 'v')`)
@@ -162,7 +160,7 @@ func TestUserCounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]int64{"log": 2, "log_archive": 1, "highlight": 1, "seen": 2, "private": 1, "pref": 1, "web_push": 1, "connection": 2, "login": 2}
+	want := map[string]int64{"log": 2, "highlight": 1, "seen": 2, "private": 1, "pref": 1, "web_push": 1, "connection": 2, "login": 2}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("counts = %v, want %v", got, want)
 	}
@@ -175,7 +173,7 @@ func TestConnectionCounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]int64{"log": 2, "log_archive": 1, "highlight": 1, "seen": 1, "private": 1}
+	want := map[string]int64{"log": 2, "highlight": 1, "seen": 1, "private": 1}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("counts = %v, want %v", got, want)
 	}
@@ -303,7 +301,7 @@ func TestDeleteConnectionData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]int64{"log": 2, "log_archive": 1, "highlight": 1, "seen": 1, "private": 1, "connection": 1}
+	want := map[string]int64{"log": 2, "highlight": 1, "seen": 1, "private": 1, "connection": 1}
 	if !reflect.DeepEqual(counts, want) {
 		t.Errorf("counts = %v, want %v", counts, want)
 	}
@@ -337,7 +335,6 @@ func rowsLeft(t *testing.T, d *db.DB, user, conn string) int {
 	err := d.Pool.QueryRow(context.Background(), `SELECT
 		(SELECT count(*) FROM connections WHERE id = $2 OR user_id = $1) +
 		(SELECT count(*) FROM logs_v WHERE connection_id = $2 OR user_id = $1) +
-		(SELECT count(*) FROM log_archives_v WHERE connection_id = $2 OR user_id = $1) +
 		(SELECT count(*) FROM seen_markers_v WHERE connection_id = $2 OR user_id = $1) +
 		(SELECT count(*) FROM private_chats WHERE connection_id = $2) +
 		(SELECT count(*) FROM prefs WHERE user_id = $1) +

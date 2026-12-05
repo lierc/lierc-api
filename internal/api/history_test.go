@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/lierc/lierc-api/internal/archive"
 	"github.com/lierc/lierc-api/internal/db"
 	"github.com/lierc/lierc-api/internal/testenv"
 )
@@ -116,12 +115,6 @@ func TestChannelEventsRoutes(t *testing.T) {
 	testenv.AddConnection(t, e.db, "c1", a, "{}")
 	for i := int64(1); i <= 6; i++ {
 		e.msg(i, "c1", a, "#a", "x", false, false, "2020-01-01")
-	}
-	o := archive.Options{Keep: 2, Block: 2}
-	for n := 0; n < 10; n++ {
-		if _, ok, err := archive.MoveBlock(context.Background(), e.db, archive.Channel{Connection: "c1", Channel: "#a"}, o); err != nil || !ok {
-			break
-		}
 	}
 	e.wantIDs("/connection/c1/channel/%23A/events?limit=5", a, 6, 5, 4, 3, 2)
 	e.wantIDs("/connection/c1/channel/%23a/events/3", a, 2, 1)

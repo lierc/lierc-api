@@ -31,8 +31,7 @@ type Store interface {
 	// there's no such connection.
 	Owner(ctx context.Context, connection string) (user string, ok bool, err error)
 	// RepliedToSelf reports whether connection's PRIVMSG or NOTICE with
-	// IRC msgid msgid, logged or archived, was its own: false when there's
-	// none.
+	// IRC msgid msgid was its own: false when there's none.
 	RepliedToSelf(ctx context.Context, connection, msgid string) (bool, error)
 }
 

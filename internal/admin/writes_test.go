@@ -74,8 +74,6 @@ func (e *env) seedUser(name string, conns ...string) string {
 		testenv.AddConnection(e.t, e.d, c, u, `{}`)
 		e.exec(`INSERT INTO seen_markers (channel_id, message_id) VALUES (test_channel_id('` + c + `', '#a'), 1)`)
 		e.exec(`INSERT INTO private_chats (connection_id, nick, time) VALUES ('` + c + `', 'n', now())`)
-		e.exec(`INSERT INTO log_archives (channel_id, first_id, last_id, min_time, max_time, count, messages)
-			VALUES (test_channel_id('` + c + `', '#a'), 1, 2, now(), now(), 2, '[]')`)
 	}
 	e.exec(`INSERT INTO prefs (user_id, name, value) VALUES ('` + u + `', 'p', 'v')`)
 	e.exec(`INSERT INTO web_push_subscriptions (user_id, endpoint, key, auth) VALUES ('` + u + `', 'https://e/` + name + `', 'k', 'a')`)
@@ -103,7 +101,7 @@ func TestDeleteUser(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &res); err != nil || res.Status != "ok" {
 		t.Fatalf("body = %s", body)
 	}
-	if res.Counts["connection"] != 2 || res.Counts["log_archive"] != 2 || res.Counts["seen"] != 2 || res.Counts["private"] != 2 ||
+	if res.Counts["connection"] != 2 || res.Counts["seen"] != 2 || res.Counts["private"] != 2 ||
 		res.Counts["pref"] != 1 || res.Counts["web_push"] != 1 || res.Counts["login"] != 1 || res.Counts["log"] < 2 {
 		t.Errorf("counts = %v", res.Counts)
 	}
@@ -111,7 +109,6 @@ func TestDeleteUser(t *testing.T) {
 		`SELECT count(*) FROM users WHERE id = '` + a + `'`,
 		`SELECT count(*) FROM connections WHERE user_id = '` + a + `'`,
 		`SELECT count(*) FROM logs_v WHERE user_id = '` + a + `' OR connection_id IN ('c1', 'c2')`,
-		`SELECT count(*) FROM log_archives_v WHERE connection_id IN ('c1', 'c2')`,
 		`SELECT count(*) FROM seen_markers_v WHERE connection_id IN ('c1', 'c2')`,
 		`SELECT count(*) FROM private_chats WHERE connection_id IN ('c1', 'c2')`,
 		`SELECT count(*) FROM prefs WHERE user_id = '` + a + `'`,
@@ -127,7 +124,6 @@ func TestDeleteUser(t *testing.T) {
 		`SELECT count(*) FROM users WHERE id = '` + b + `'`:                       1,
 		`SELECT count(*) FROM connections WHERE id = 'b1'`:                        1,
 		`SELECT count(*) FROM logs_v WHERE connection_id = 'b1'`:                  1,
-		`SELECT count(*) FROM log_archives_v WHERE connection_id = 'b1'`:          1,
 		`SELECT count(*) FROM seen_markers_v WHERE connection_id = 'b1'`:          1,
 		`SELECT count(*) FROM private_chats WHERE connection_id = 'b1'`:           1,
 		`SELECT count(*) FROM prefs WHERE user_id = '` + b + `'`:                  1,
@@ -198,13 +194,12 @@ func TestDeleteConnection(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &res); err != nil {
 		t.Fatal(err)
 	}
-	if res.Status != "ok" || res.Counts["seen"] != 1 || res.Counts["private"] != 1 || res.Counts["log_archive"] != 1 || res.Counts["connection"] != 1 || res.Counts["log"] < 1 {
+	if res.Status != "ok" || res.Counts["seen"] != 1 || res.Counts["private"] != 1 || res.Counts["connection"] != 1 || res.Counts["log"] < 1 {
 		t.Errorf("body = %s", body)
 	}
 	for _, q := range []string{
 		`SELECT count(*) FROM connections WHERE id = 'c1'`,
 		`SELECT count(*) FROM logs_v WHERE connection_id = 'c1'`,
-		`SELECT count(*) FROM log_archives_v WHERE connection_id = 'c1'`,
 		`SELECT count(*) FROM seen_markers_v WHERE connection_id = 'c1'`,
 		`SELECT count(*) FROM private_chats WHERE connection_id = 'c1'`,
 	} {

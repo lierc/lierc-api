@@ -11,7 +11,7 @@ import (
 	"github.com/lierc/lierc-api/internal/testenv"
 )
 
-func TestArchiveBlocks(t *testing.T) {
+func TestArchiveCandidatesAndDropStatusBlock(t *testing.T) {
 	d := testenv.Postgres(t)
 	ctx := context.Background()
 	a := testenv.AddUser(t, d, "alice")
@@ -39,15 +39,7 @@ func TestArchiveBlocks(t *testing.T) {
 		t.Errorf("ArchiveCandidates(nope) = %v, %v", got, err)
 	}
 
-	b, ok, err := d.ArchiveBlock(ctx, "c1", "#a", 2, 2)
-	if err != nil || !ok || b.FirstID != 1 || b.LastID != 2 || b.Count != 2 {
-		t.Errorf("ArchiveBlock = %+v, %v, %v", b, ok, err)
-	}
-	if _, ok, err = d.ArchiveBlock(ctx, "c1", "#a", 2, 5); err != nil || ok {
-		t.Errorf("ArchiveBlock with too few = %v, %v, want false", ok, err)
-	}
-
-	b, ok, err = d.DropStatusBlock(ctx, "c1", "status", 1, 5)
+	b, ok, err := d.DropStatusBlock(ctx, "c1", "status", 1, 5)
 	if err != nil || !ok || b.FirstID != 7 || b.LastID != 8 || b.Count != 2 {
 		t.Errorf("DropStatusBlock = %+v, %v, %v", b, ok, err)
 	}
@@ -109,14 +101,14 @@ func TestArchiveCandidatesBoundaries(t *testing.T) {
 	for i := int64(31); i <= 32; i++ { // exactly keep
 		msgRow(t, d, i, "c1", a, "#exact", "x", false, false, old)
 	}
-	for i := int64(41); i <= 45; i++ { // two old, then three from the future: all but keep move
+	for i := int64(41); i <= 45; i++ { // two old, then three from the future: all but keep count
 		when := old
 		if i > 42 {
 			when = fresh
 		}
 		msgRow(t, d, i, "c1", a, "#fresh", "x", false, false, when)
 	}
-	for i := int64(51); i <= 60; i++ { // eight movable, capped at a block
+	for i := int64(51); i <= 60; i++ { // eight below keep, capped at a block
 		msgRow(t, d, i, "c1", a, "#cap", "x", false, false, old)
 	}
 	got, err := d.ArchiveCandidates(ctx, 2, 3, nil)

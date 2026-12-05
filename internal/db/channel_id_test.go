@@ -163,7 +163,7 @@ func TestMigration11(t *testing.T) {
 	exec(t, d, `INSERT INTO seen_markers (user_id, connection_id, channel, message_id) VALUES ('u1', 'c2', '#new', 11)`)
 	want := conversationsOf(t, d, true)
 
-	if err := d.Migrate(ctx, db.MigrateOptions{}); err != nil {
+	if err := d.Migrate(ctx, db.MigrateOptions{FS: migrationsUpTo(t, 11)}); err != nil {
 		t.Fatal(err)
 	}
 	if got := conversationsOf(t, d, false); fmt.Sprint(got) != fmt.Sprint(want) {
@@ -281,8 +281,7 @@ func TestSetSeenOtherUsersConnection(t *testing.T) {
 }
 
 // readsFixture logs, for alice, on c1 and c2 (both hers): #a on both (one
-// name, two connections), #b on c1; archives c1 #a's oldest messages into
-// two blocks; and sets her seen marker on c1 #a.
+// name, two connections), #b on c1; and sets her seen marker on c1 #a.
 func readsFixture(t *testing.T, d *db.DB) string {
 	t.Helper()
 	a := testenv.AddUser(t, d, "alice")
@@ -302,11 +301,6 @@ func readsFixture(t *testing.T, d *db.DB) string {
 		log("c1", "#a", fmt.Sprint("hello one ", i), i%3 == 0)
 		log("c2", "#a", fmt.Sprint("hello two ", i), i%4 == 0)
 		log("c1", "#b", fmt.Sprint("hello bee ", i), false)
-	}
-	for range 2 {
-		if _, ok, err := d.ArchiveBlock(ctx, "c1", "#a", 4, 2); !ok || err != nil {
-			t.Fatalf("ArchiveBlock: %v %v", ok, err)
-		}
 	}
 	if err := d.SetSeen(ctx, a, "c1", "#a", 10); err != nil {
 		t.Fatal(err)
@@ -339,10 +333,8 @@ func storeReads(t *testing.T, d *db.DB, user string) map[string]string {
 	add("ChannelDate", v4, err)
 	v5, err := d.ChannelLast(ctx, "c1", "#a", &hello, 50)
 	add("ChannelLast", v5, err)
-	m1, ok1, err := d.MessageByMsgid(ctx, "c1", "m22") // in logs
-	add("MessageByMsgid logs", fmt.Sprint(m1, ok1), err)
-	m2, ok2, err := d.MessageByMsgid(ctx, "c1", "m1") // archived
-	add("MessageByMsgid block", fmt.Sprint(m2, ok2), err)
+	m1, ok1, err := d.MessageByMsgid(ctx, "c1", "m22")
+	add("MessageByMsgid", fmt.Sprint(m1, ok1), err)
 	c1, err := d.ArchiveCandidates(ctx, 2, 1, nil)
 	add("ArchiveCandidates", fmt.Sprint(c1), err)
 	c2, err := d.ArchiveCandidates(ctx, 2, 1, []string{"c2"})

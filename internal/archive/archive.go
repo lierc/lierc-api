@@ -1,9 +1,8 @@
-// Package archive moves old log rows into compressed blocks in log_archives,
-// and deletes old status window messages.
+// Package archive deletes old status window messages.
 //
-// Per connection and channel, the archivable messages are all but the Keep
-// newest, however recent. Channels move in full blocks of Block messages, oldest first; status
-// windows are deleted in batches of up to Block messages instead.
+// Per connection, each status window keeps its Keep newest messages,
+// however recent, and loses the rest, oldest first, in batches of up to
+// Block messages. Other channels are never touched.
 package archive
 
 import (
@@ -20,7 +19,7 @@ const statusChannel = "status"
 // IsStatus reports whether a channel is connection noise rather than a
 // conversation: the status window, or a name starting with * (ZNC's
 // *status and other modules, server notices like *.freenode.net), which no
-// nick can start with. Their old messages are deleted, never archived.
+// nick can start with. Their old messages are deleted.
 func IsStatus(channel string) bool {
 	return channel == statusChannel || strings.HasPrefix(channel, "*")
 }
@@ -31,14 +30,12 @@ type Options struct {
 	Connections []string
 }
 
+// Channel is a status window of a connection.
 type Channel struct {
 	Connection, Channel string
-	// Movable is the number of archivable messages, counted only up to a
-	// block.
-	Movable int
-	Status  bool
 }
 
+// Block is a batch of messages deleted from a status window.
 type Block struct {
 	Connection, Channel    string
 	FirstID, LastID, Count int
@@ -51,8 +48,7 @@ func (o Options) check() error {
 	return nil
 }
 
-// Candidates lists the channels with at least a block of archivable messages,
-// and the status windows with any messages to delete.
+// Candidates lists the status windows with messages to delete.
 func Candidates(ctx context.Context, store db.Store, o Options) ([]Channel, error) {
 	if err := o.check(); err != nil {
 		return nil, err
@@ -63,29 +59,11 @@ func Candidates(ctx context.Context, store db.Store, o Options) ([]Channel, erro
 	}
 	var cs []Channel
 	for _, n := range counts {
-		c := Channel{Connection: n.Connection, Channel: n.Channel, Movable: n.Movable, Status: IsStatus(n.Channel)}
-		if c.Movable >= o.Block || c.Status {
-			cs = append(cs, c)
+		if IsStatus(n.Channel) {
+			cs = append(cs, Channel{Connection: n.Connection, Channel: n.Channel})
 		}
 	}
 	return cs, nil
-}
-
-// MoveBlock moves the oldest Block archivable messages of c into one
-// log_archives row, in one statement. It returns false, changing nothing,
-// when fewer than Block messages are archivable.
-func MoveBlock(ctx context.Context, store db.Store, c Channel, o Options) (Block, bool, error) {
-	if err := o.check(); err != nil {
-		return Block{}, false, err
-	}
-	if IsStatus(c.Channel) {
-		return Block{}, false, fmt.Errorf("archive: %s is a status window: dropped, not archived", c.Channel)
-	}
-	r, ok, err := store.ArchiveBlock(ctx, c.Connection, c.Channel, o.Keep, o.Block)
-	if err != nil || !ok {
-		return Block{}, false, err
-	}
-	return Block{Connection: c.Connection, Channel: c.Channel, FirstID: r.FirstID, LastID: r.LastID, Count: r.Count}, true, nil
 }
 
 // DropStatus deletes up to Block of the oldest messages below the Keep

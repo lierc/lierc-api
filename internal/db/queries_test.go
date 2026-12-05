@@ -11,9 +11,9 @@ import (
 )
 
 func TestQueryStripsComments(t *testing.T) {
-	q := db.Query("channel_date")
+	q := db.Query("channel_last")
 	if !strings.Contains(q, "SELECT") {
-		t.Fatalf("channel_date = %q", q)
+		t.Fatalf("channel_last = %q", q)
 	}
 	for _, line := range strings.Split(q, "\n") {
 		if strings.HasPrefix(strings.TrimSpace(line), "--") {
@@ -69,16 +69,9 @@ func TestSearchQueriesTakePlainText(t *testing.T) {
 			t.Errorf("last %q: %d rows, %v; want %d", c.q, n, err, c.want)
 		}
 
-		rows, err = d.Pool.Query(ctx, db.Query("channel_date"), "c1", "#a", today, today, c.q, nil, 10, "UTC")
-		if err != nil {
-			t.Fatalf("date %q: %v", c.q, err)
-		}
-		n = 0
-		for rows.Next() {
-			n++
-		}
-		if err := rows.Err(); err != nil || n != c.want {
-			t.Errorf("date %q: %d rows, %v; want %d", c.q, n, err, c.want)
+		ms, err := d.ChannelDate(ctx, "c1", "#a", today, today, "UTC", &c.q, nil, 10)
+		if err != nil || len(ms) != c.want {
+			t.Errorf("date %q: %d rows, %v; want %d", c.q, len(ms), err, c.want)
 		}
 	}
 }

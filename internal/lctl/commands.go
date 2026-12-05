@@ -4,8 +4,7 @@ package lctl
 // These use the database directly.
 var Commands = []Command{
 	{Name: "revive", Summary: "Start saved connections liercd isn't running, for recently active users", Run: revive, NeedsDB: true},
-	{Name: "archive", Summary: "Move old log rows into compressed archive blocks; dry run unless --move", Run: archiveCmd, NeedsDB: true},
-	{Name: "unarchive", Summary: "Move archive blocks back into the log; dry run unless --move", Run: unarchiveCmd, NeedsDB: true},
+	{Name: "archive", Summary: "Delete status windows' old messages; dry run unless --move", Run: archiveCmd, NeedsDB: true},
 }
 
 // AdminCommands are `lctl admin` commands, in the order `lctl admin help`

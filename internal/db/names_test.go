@@ -78,6 +78,9 @@ func TestNoOldNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range newTables {
+		if name == "log_archives" { // dropped by 0013
+			continue
+		}
 		if !tableExists(t, d, name) {
 			t.Errorf("no table %s", name)
 		}
