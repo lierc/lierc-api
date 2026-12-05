@@ -1,5 +1,5 @@
 // Command lctl runs lierc-api's admin commands (lctl help lists them). The
-// admin ones talk to lierc-api's admin listener; archive and revive use
+// admin ones talk to lierc-api's admin listener; archive, unarchive and revive use
 // the database directly.
 package main
 

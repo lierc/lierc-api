@@ -346,7 +346,7 @@ func TestAdminGroup(t *testing.T) {
 		t.Fatalf("help: exit %d", code)
 	}
 	got := helpLines(o.stdout.String())
-	for _, n := range []string{"archive", "revive", "admin"} {
+	for _, n := range []string{"archive", "unarchive", "revive", "admin"} {
 		if !got[n] {
 			t.Errorf("help is missing %s", n)
 		}
@@ -423,7 +423,7 @@ func TestPortedCommandsNeedNoDB(t *testing.T) {
 		t.Errorf("archive: exit %d, want 1 (stderr %q)", code, o.stderr.String())
 	}
 	for _, c := range append(append([]Command{}, Commands...), AdminCommands...) {
-		want := c.Name == "archive" || c.Name == "revive"
+		want := c.Name == "archive" || c.Name == "unarchive" || c.Name == "revive"
 		if c.NeedsDB != want {
 			t.Errorf("%s: NeedsDB = %v, want %v", c.Name, c.NeedsDB, want)
 		}

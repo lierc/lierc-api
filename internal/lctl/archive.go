@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -11,7 +12,7 @@ import (
 	"github.com/lierc/lierc-api/internal/archive"
 )
 
-const archiveUsage = `archive [--move] [--keep N] [--block N] [--connection ID[,ID...]]
+const archiveUsage = `archive [--move] [--status-only] [--keep N] [--block N] [--connection ID[,ID...]]
         [--pause DURATION (1s)] [--budget DURATION (30m)] [--max-blocks N]
 
 Moves old log rows into compressed archive blocks (log_archives). Per
@@ -22,6 +23,9 @@ are deleted, in batches of --block, and never archived. Without --move it's
 a dry run that lists the channels with a block or more to move and the
 status windows with old messages to delete, without counting them (counting
 reads every archivable row, which is slow on a large backlog).
+
+--status-only only deletes the status windows' old messages and never moves a
+block.
 
 --connection limits it to these connections (default all). --pause waits
 after each block (default 1s; 0: no wait). --budget stops starting new blocks
@@ -34,6 +38,7 @@ Each block gets a line: connection, channel, first-last message id, count
 func archiveCmd(ctx context.Context, env *Env, args []string) error {
 	fs := NewFlags(env, "archive", archiveUsage)
 	move := fs.Bool("move", false, "move the rows (otherwise only list what would move)")
+	statusOnly := fs.Bool("status-only", false, "only delete old status window messages, never move a block")
 	keep := fs.Int("keep", 1000, "newest messages to keep in each channel")
 	block := fs.Int("block", 500, "messages per block")
 	pause := fs.Duration("pause", time.Second, "how long to wait between blocks (0: none)")
@@ -58,31 +63,18 @@ func archiveCmd(ctx context.Context, env *Env, args []string) error {
 		return &UsageError{Msg: "--max-blocks can't be negative"}
 	}
 
-	var ids []string
-	seen := map[string]bool{}
-	for _, id := range strings.Split(*conns, ",") {
-		if id = strings.TrimSpace(id); id != "" && !seen[id] {
-			seen[id] = true
-			ids = append(ids, id)
-		}
-	}
-	if *conns != "" && len(ids) == 0 {
-		return &UsageError{Msg: "--connection needs connection ids"}
-	}
-	for _, id := range ids {
-		_, ok, err := env.Store.LookupConfig(ctx, id)
-		if err != nil {
-			return fmt.Errorf("looking up %s: %v", id, err)
-		}
-		if !ok {
-			return &UsageError{Msg: fmt.Sprintf("unknown connection %s", id)}
-		}
+	ids, err := connectionIDs(ctx, env, *conns)
+	if err != nil {
+		return err
 	}
 
 	opts := archive.Options{Keep: *keep, Block: *block, Connections: ids}
 	cands, err := archive.Candidates(ctx, env.Store, opts)
 	if err != nil {
 		return err
+	}
+	if *statusOnly {
+		cands = slices.DeleteFunc(cands, func(c archive.Channel) bool { return !c.Status })
 	}
 	out := env.Stdout
 
@@ -97,7 +89,11 @@ func archiveCmd(ctx context.Context, env *Env, args []string) error {
 			fmt.Fprintf(out, "%s %s\n", c.Connection, c.Channel)
 			channels++
 		}
-		fmt.Fprintf(out, "would archive %d channel(s); would delete from %d status window(s)\n", channels, windows)
+		if *statusOnly {
+			fmt.Fprintf(out, "would delete from %d status window(s)\n", windows)
+		} else {
+			fmt.Fprintf(out, "would archive %d channel(s); would delete from %d status window(s)\n", channels, windows)
+		}
 		if len(cands) > 0 {
 			fmt.Fprintln(out, "run again with --move to do it")
 		}
@@ -175,8 +171,35 @@ loop:
 	return stopErr
 }
 
+// connectionIDs splits a --connection value into its distinct ids, in
+// order, and checks that each is a saved connection. An empty value means
+// all connections: no ids.
+func connectionIDs(ctx context.Context, env *Env, value string) ([]string, error) {
+	var ids []string
+	seen := map[string]bool{}
+	for _, id := range strings.Split(value, ",") {
+		if id = strings.TrimSpace(id); id != "" && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	if value != "" && len(ids) == 0 {
+		return nil, &UsageError{Msg: "--connection needs connection ids"}
+	}
+	for _, id := range ids {
+		_, ok, err := env.Store.LookupConfig(ctx, id)
+		if err != nil {
+			return nil, fmt.Errorf("looking up %s: %v", id, err)
+		}
+		if !ok {
+			return nil, &UsageError{Msg: fmt.Sprintf("unknown connection %s", id)}
+		}
+	}
+	return ids, nil
+}
+
 // deletedMeanwhile reports whether err is a block's connection being
-// deleted while the archive ran: the block fails its key check (23503), or
+// deleted while the archive or unarchive ran: the block fails its key check (23503), or
 // deadlocks with the delete's cascade (40P01).
 func deletedMeanwhile(err error) bool {
 	var pgErr *pgconn.PgError
