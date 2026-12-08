@@ -299,7 +299,7 @@ func TestRemovedCommands(t *testing.T) {
 	}
 }
 
-var portedNames = []string{"users", "user-info", "user-list", "inactive-users", "delete-users", "connection-list", "connection-info", "reconnect", "stop-inactive", "stop-unverified", "delete-unverified", "delete-connections", "logins", "end-login", "prune-logins", "prune-seen", "stats"}
+var portedNames = []string{"users", "user-info", "user-list", "inactive-users", "delete-users", "connection-list", "connection-info", "reconnect", "stop-inactive", "stop-unverified", "delete-unverified", "delete-connections", "logins", "end-login", "prune-logins", "prune-seen", "prune-status", "stats"}
 
 // helpLines is the command names a help text lists.
 func helpLines(s string) map[string]bool {
@@ -346,7 +346,7 @@ func TestAdminGroup(t *testing.T) {
 		t.Fatalf("help: exit %d", code)
 	}
 	got := helpLines(o.stdout.String())
-	for _, n := range []string{"archive", "revive", "admin"} {
+	for _, n := range []string{"revive", "admin"} {
 		if !got[n] {
 			t.Errorf("help is missing %s", n)
 		}
@@ -355,6 +355,21 @@ func TestAdminGroup(t *testing.T) {
 		if got[n] {
 			t.Errorf("help still lists %s", n)
 		}
+	}
+	if got["archive"] || got["prune-status"] {
+		t.Errorf("help lists archive or prune-status at the top level: %v", got)
+	}
+	if !strings.Contains(o.stdout.String(), "Admin commands, most through the API's admin server (lctl admin help lists them)") {
+		t.Errorf("help's admin line: %s", o.stdout.String())
+	}
+
+	// archive is gone, not renamed: no alias, no "is now" hint
+	o = out{}
+	if code := Main(ctx, []string{"archive"}, o.sys("", true)); code != 2 {
+		t.Errorf("archive: exit %d, want 2", code)
+	}
+	if !strings.Contains(o.stderr.String(), "unknown command archive") || strings.Contains(o.stderr.String(), "is now") {
+		t.Errorf("archive: stderr %q", o.stderr.String())
 	}
 
 	o = out{}
@@ -415,15 +430,15 @@ func TestPortedCommandsNeedNoDB(t *testing.T) {
 		t.Error("OpenEnv with needsDB has no store")
 	}
 
-	// archive uses the store: with Postgres unreachable it fails
+	// prune-status uses the store: with Postgres unreachable it fails
 	o = out{}
 	sys = o.sys("", true)
 	sys.Getenv = func(k string) string { return vars[k] }
-	if code := Main(context.Background(), []string{"archive"}, sys); code != 1 {
-		t.Errorf("archive: exit %d, want 1 (stderr %q)", code, o.stderr.String())
+	if code := Main(context.Background(), []string{"admin", "prune-status"}, sys); code != 1 {
+		t.Errorf("prune-status: exit %d, want 1 (stderr %q)", code, o.stderr.String())
 	}
 	for _, c := range append(append([]Command{}, Commands...), AdminCommands...) {
-		want := c.Name == "archive" || c.Name == "revive"
+		want := c.Name == "prune-status" || c.Name == "revive"
 		if c.NeedsDB != want {
 			t.Errorf("%s: NeedsDB = %v, want %v", c.Name, c.NeedsDB, want)
 		}
@@ -467,8 +482,8 @@ func TestReviveRoutesWithoutAdmin(t *testing.T) {
 	}
 }
 
-// archive opens the database itself and works with the admin server down.
-func TestArchiveOpensStoreWithoutAdmin(t *testing.T) {
+// prune-status opens the database itself and works with the admin server down.
+func TestPruneStatusOpensStoreWithoutAdmin(t *testing.T) {
 	h := newHarness(t)
 	closed := httptest.NewServer(nil)
 	closed.Close()
@@ -483,11 +498,11 @@ func TestArchiveOpensStoreWithoutAdmin(t *testing.T) {
 	var o out
 	sys := o.sys("", true)
 	sys.Getenv = func(k string) string { return vars[k] }
-	if code := Main(context.Background(), []string{"archive"}, sys); code != 0 {
-		t.Fatalf("archive: exit %d: %s", code, o.stderr.String())
+	if code := Main(context.Background(), []string{"admin", "prune-status"}, sys); code != 0 {
+		t.Fatalf("prune-status: exit %d: %s", code, o.stderr.String())
 	}
 	if strings.Contains(o.stderr.String(), "reachable") {
-		t.Errorf("archive touched the admin server: %s", o.stderr.String())
+		t.Errorf("prune-status touched the admin server: %s", o.stderr.String())
 	}
 }
 
@@ -500,10 +515,15 @@ func TestAdminUsagePrefix(t *testing.T) {
 	if !strings.HasPrefix(h.stderr.String(), "usage: lctl admin user-info") {
 		t.Errorf("usage = %q", h.stderr.String())
 	}
-	if err := h.run("archive", "-h"); !errors.Is(err, flag.ErrHelp) {
-		t.Fatalf("archive -h: %v", err)
+	if err := h.run("prune-status", "-h"); !errors.Is(err, flag.ErrHelp) {
+		t.Fatalf("prune-status -h: %v", err)
 	}
-	if !strings.HasPrefix(h.stderr.String(), "usage: lctl archive") {
-		t.Errorf("archive usage = %q", h.stderr.String())
+	if !strings.HasPrefix(h.stderr.String(), "usage: lctl admin prune-status [--delete]") {
+		t.Errorf("prune-status usage = %q", h.stderr.String())
+	}
+	for _, old := range []string{"--move", "--block", "--max-blocks", "archive"} {
+		if strings.Contains(h.stderr.String(), old) {
+			t.Errorf("prune-status usage mentions %s: %q", old, h.stderr.String())
+		}
 	}
 }

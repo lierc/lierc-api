@@ -1,4 +1,4 @@
-package archive
+package prune
 
 import (
 	"testing"

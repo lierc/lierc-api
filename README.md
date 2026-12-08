@@ -42,7 +42,7 @@ Layout
   signup, email confirmation and password reset.
 - `internal/connections`, `internal/connconfig`, `internal/liercd`:
   connection settings and liercd.
-- `internal/db` (with `internal/db/sql`), `internal/archive`: Postgres.
+- `internal/db` (with `internal/db/sql`), `internal/prune`: Postgres.
 - `internal/login`, `internal/auth`: login records (one row per browser)
   and the `chats` cookie, and the login check.
 - `internal/db/migrations`: the schema, as numbered migrations lierc-api

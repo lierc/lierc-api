@@ -53,7 +53,7 @@ func (d *DB) SaveConnection(ctx context.Context, id, user string, config []byte)
 
 // DeleteConnection deletes connection id's row (its logs and seen markers
 // cascade). The cascade can lose a deadlock to writes on the same rows (the
-// logger's inserts, lctl archive's deletes), so it is retried.
+// logger's inserts, lctl admin prune-status's deletes), so it is retried.
 func (d *DB) DeleteConnection(ctx context.Context, id string) error {
 	return retryDeadlock(ctx, func() error {
 		_, err := exec(ctx, d.Pool, psql.Delete("connections").Where(sq.Eq{"id": id}))

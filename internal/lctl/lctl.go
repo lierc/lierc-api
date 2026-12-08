@@ -176,7 +176,7 @@ func help(w io.Writer, cmds []Command, admin bool) {
 	fmt.Fprintln(w)
 	list := cmds
 	if admin {
-		list = append(append([]Command{}, cmds...), Command{Name: "admin", Summary: "Commands that go through the API's admin server (lctl admin help lists them)"})
+		list = append(append([]Command{}, cmds...), Command{Name: "admin", Summary: "Admin commands, most through the API's admin server (lctl admin help lists them)"})
 	}
 	printCommands(w, list)
 }

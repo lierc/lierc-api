@@ -1,9 +1,10 @@
-package archive
+package prune
 
 import (
 	"context"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,7 +20,7 @@ var (
 )
 
 func opts() Options {
-	return Options{Keep: 3, Block: 2}
+	return Options{Keep: 3, Batch: 2}
 }
 
 type tdb struct {
@@ -82,9 +83,9 @@ func (d *tdb) logIDs(conn, channel string) []int {
 	return ids
 }
 
-// Candidates lists the status windows with more than Keep messages, of
+// Windows lists the status windows with more than Keep messages, of
 // the connections asked for; never other channels, however many they have.
-func TestCandidatesConnections(t *testing.T) {
+func TestWindowsConnections(t *testing.T) {
 	d := newDB(t)
 	id := 1
 	for _, conn := range []string{"c1", "c2"} {
@@ -97,17 +98,17 @@ func TestCandidatesConnections(t *testing.T) {
 	}
 	o := opts()
 	o.Connections = []string{"c1"}
-	cs, err := Candidates(context.Background(), d.store, o)
+	cs, err := Windows(context.Background(), d.store, o)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []Channel{{Connection: "c1", Channel: "*status"}, {Connection: "c1", Channel: "status"}}
+	want := []Window{{Connection: "c1", Channel: "*status"}, {Connection: "c1", Channel: "status"}}
 	if !reflect.DeepEqual(cs, want) {
 		t.Fatalf("candidates %+v, want %+v", cs, want)
 	}
 
 	o.Connections = []string{"nope"}
-	cs, err = Candidates(context.Background(), d.store, o)
+	cs, err = Windows(context.Background(), d.store, o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +117,7 @@ func TestCandidatesConnections(t *testing.T) {
 	}
 
 	o.Connections = nil
-	cs, err = Candidates(context.Background(), d.store, o)
+	cs, err = Windows(context.Background(), d.store, o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,28 +126,28 @@ func TestCandidatesConnections(t *testing.T) {
 	}
 }
 
-func TestDropStatus(t *testing.T) {
+func TestPrune(t *testing.T) {
 	d := newDB(t)
 	for i := 1; i <= 10; i++ {
 		d.insert(i, "c1", "status", old.Add(time.Duration(i)*time.Minute))
 	}
 	o := opts()
-	cs, err := Candidates(context.Background(), d.store, o)
+	cs, err := Windows(context.Background(), d.store, o)
 	if err != nil {
 		t.Fatal(err)
 	}
-	st := Channel{Connection: "c1", Channel: "status"}
-	if !reflect.DeepEqual(cs, []Channel{st}) {
+	st := Window{Connection: "c1", Channel: "status"}
+	if !reflect.DeepEqual(cs, []Window{st}) {
 		t.Fatalf("candidates %+v", cs)
 	}
 
-	if _, _, err := DropStatus(context.Background(), d.store, Channel{Connection: "c1", Channel: "#chan"}, o); err == nil {
-		t.Fatal("DropStatus on #chan succeeded")
+	if _, _, err := Prune(context.Background(), d.store, Window{Connection: "c1", Channel: "#chan"}, o); err == nil {
+		t.Fatal("Prune on #chan succeeded")
 	}
 
-	var got []Block
+	var got []Batch
 	for i := 0; i < 10; i++ {
-		b, ok, err := DropStatus(context.Background(), d.store, st, o)
+		b, ok, err := Prune(context.Background(), d.store, st, o)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -155,7 +156,7 @@ func TestDropStatus(t *testing.T) {
 		}
 		got = append(got, b)
 	}
-	want := []Block{
+	want := []Batch{
 		{"c1", "status", 1, 2, 2},
 		{"c1", "status", 3, 4, 2},
 		{"c1", "status", 5, 6, 2},
@@ -169,7 +170,26 @@ func TestDropStatus(t *testing.T) {
 	}
 }
 
-func TestCandidates(t *testing.T) {
+// Prune refuses a non-status window and non-positive options, and its
+// errors say prune.
+func TestPruneRefuses(t *testing.T) {
+	d := newDB(t)
+	_, _, err := Prune(context.Background(), d.store, Window{Connection: "c1", Channel: "#chan"}, opts())
+	if err == nil || err.Error() != "prune: #chan is not a status window" {
+		t.Errorf("non-status window: %v", err)
+	}
+	for _, o := range []Options{{Keep: 0, Batch: 2}, {Keep: 3, Batch: 0}} {
+		st := Window{Connection: "c1", Channel: "status"}
+		if _, _, err := Prune(context.Background(), d.store, st, o); err == nil || !strings.HasPrefix(err.Error(), "prune: keep (") {
+			t.Errorf("%+v: %v", o, err)
+		}
+		if _, err := Windows(context.Background(), d.store, o); err == nil || !strings.HasPrefix(err.Error(), "prune: keep (") {
+			t.Errorf("Windows %+v: %v", o, err)
+		}
+	}
+}
+
+func TestWindows(t *testing.T) {
 	d := newDB(t)
 	o := opts()
 	id := 1
@@ -188,11 +208,11 @@ func TestCandidates(t *testing.T) {
 		d.insert(id, "c2", "status", fresh.Add(time.Duration(id)*time.Minute))
 		id++
 	}
-	cs, err := Candidates(context.Background(), d.store, o)
+	cs, err := Windows(context.Background(), d.store, o)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(cs, []Channel{{Connection: "c2", Channel: "status"}}) {
+	if !reflect.DeepEqual(cs, []Window{{Connection: "c2", Channel: "status"}}) {
 		t.Fatalf("candidates %+v", cs)
 	}
 }
@@ -210,7 +230,7 @@ func TestStarNamesAreStatus(t *testing.T) {
 		}
 	}
 	o := opts()
-	cs, err := Candidates(context.Background(), d.store, o)
+	cs, err := Windows(context.Background(), d.store, o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +239,7 @@ func TestStarNamesAreStatus(t *testing.T) {
 	}
 	for _, c := range cs {
 		for {
-			_, ok, err := DropStatus(context.Background(), d.store, c, o)
+			_, ok, err := Prune(context.Background(), d.store, c, o)
 			if err != nil {
 				t.Fatal(err)
 			}

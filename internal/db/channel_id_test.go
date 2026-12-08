@@ -281,7 +281,8 @@ func TestSetSeenOtherUsersConnection(t *testing.T) {
 }
 
 // readsFixture logs, for alice, on c1 and c2 (both hers): #a on both (one
-// name, two connections), #b on c1; and sets her seen marker on c1 #a.
+// name, two connections), #b on c1, and a status window on each (three
+// messages); and sets her seen marker on c1 #a.
 func readsFixture(t *testing.T, d *db.DB) string {
 	t.Helper()
 	a := testenv.AddUser(t, d, "alice")
@@ -301,6 +302,10 @@ func readsFixture(t *testing.T, d *db.DB) string {
 		log("c1", "#a", fmt.Sprint("hello one ", i), i%3 == 0)
 		log("c2", "#a", fmt.Sprint("hello two ", i), i%4 == 0)
 		log("c1", "#b", fmt.Sprint("hello bee ", i), false)
+	}
+	for i := range 3 {
+		log("c1", "status", fmt.Sprint("welcome one ", i), false)
+		log("c2", "status", fmt.Sprint("welcome two ", i), false)
 	}
 	if err := d.SetSeen(ctx, a, "c1", "#a", 10); err != nil {
 		t.Fatal(err)
@@ -335,10 +340,10 @@ func storeReads(t *testing.T, d *db.DB, user string) map[string]string {
 	add("ChannelLast", v5, err)
 	m1, ok1, err := d.MessageByMsgid(ctx, "c1", "m22")
 	add("MessageByMsgid", fmt.Sprint(m1, ok1), err)
-	c1, err := d.ArchiveCandidates(ctx, 2, 1, nil)
-	add("ArchiveCandidates", fmt.Sprint(c1), err)
-	c2, err := d.ArchiveCandidates(ctx, 2, 1, []string{"c2"})
-	add("ArchiveCandidates c2", fmt.Sprint(c2), err)
+	c1, err := d.StatusCandidates(ctx, 2, nil)
+	add("StatusCandidates", fmt.Sprint(c1), err)
+	c2, err := d.StatusCandidates(ctx, 2, []string{"c2"})
+	add("StatusCandidates c2", fmt.Sprint(c2), err)
 	s1, err := d.Seen(ctx, user)
 	add("Seen", fmt.Sprint(s1), err)
 	n1, err := d.ChannelNames(ctx, "c1")

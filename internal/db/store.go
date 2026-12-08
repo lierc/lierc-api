@@ -76,9 +76,9 @@ type Store interface {
 	SaveWebPush(ctx context.Context, user, endpoint, key, auth string) error
 	DeleteWebPush(ctx context.Context, user, endpoint string) error
 
-	// lctl's maintenance commands (archive, revive)
-	ArchiveCandidates(ctx context.Context, keep int, block int, conns []string) ([]ChannelCount, error)
-	DropStatusBlock(ctx context.Context, conn, channel string, keep int, block int) (ArchivedBlock, bool, error)
+	// lctl's maintenance commands (prune-status, revive)
+	StatusCandidates(ctx context.Context, keep int, conns []string) ([]StatusWindow, error)
+	PruneStatusBatch(ctx context.Context, conn, channel string, keep int, batch int) (PrunedBatch, bool, error)
 	ReviveCandidates(ctx context.Context, since time.Duration, instance string) ([]ReviveConnection, error)
 
 	// the admin API's reads

@@ -4,11 +4,11 @@ package lctl
 // These use the database directly.
 var Commands = []Command{
 	{Name: "revive", Summary: "Start saved connections liercd isn't running, for recently active users", Run: revive, NeedsDB: true},
-	{Name: "archive", Summary: "Delete status windows' old messages; dry run unless --move", Run: archiveCmd, NeedsDB: true},
 }
 
 // AdminCommands are `lctl admin` commands, in the order `lctl admin help`
-// lists them. They go through the API's admin server and liercd.
+// lists them. They go through the API's admin server and liercd, except
+// those marked NeedsDB.
 var AdminCommands = []Command{
 	{Name: "user-info", Summary: "Show a user: email, last login, password storage, connections", Run: userInfo},
 	{Name: "user-list", Summary: "List every user, one line each: id, username, email, last login, registered, connections", Run: userList},
@@ -27,6 +27,7 @@ var AdminCommands = []Command{
 	{Name: "stats", Summary: "Open event streams per user", Run: stats},
 	{Name: "users", Summary: "Open event streams for users (default all)", Run: users},
 	{Name: "prune-seen", Summary: "Count or delete seen rows for deleted connections or not updated in a month", Run: pruneSeen},
+	{Name: "prune-status", Summary: "Delete status windows' old messages, keeping the newest --keep; dry run unless --delete", Run: pruneStatus, NeedsDB: true},
 }
 
 // adminNames is the names of AdminCommands, for usage texts ("lctl admin
