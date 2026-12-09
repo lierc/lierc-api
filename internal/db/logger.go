@@ -26,8 +26,7 @@ type LogEntry struct {
 //   - a highlight also goes in highlights, with the same id;
 //   - a PRIVMSG or NOTICE with a msgid is mapped in message_ids under each
 //     channel it was stored in; a reply's rows also carry what it answers
-//     and its thread's root (mapMessage). Archiving leaves message_ids
-//     alone.
+//     and its thread's root (mapMessage).
 //
 // ErrGone when the connection doesn't exist or is deleted meanwhile:
 // nothing was stored. With no channels it stores nothing and returns 0.
