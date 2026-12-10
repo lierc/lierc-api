@@ -24,6 +24,7 @@ func New(conf *NotifierConfig, store Store) *Notifier {
 		Client:        &http.Client{},
 		Notifications: make(map[string]*Notification),
 		Last:          make(map[string]time.Time),
+		LastPush:      make(map[string]time.Time),
 		Mu:            &sync.Mutex{},
 		Limiter:       rate.NewLimiter(1, 5),
 		Config:        conf,
@@ -70,6 +71,9 @@ func ConfigFromEnv(getenv func(string) string) (*NotifierConfig, error) {
 	c.SMTP = smtp
 	if err := c.SetUserRateLimit(getenv("USER_RATE_LIMIT")); err != nil {
 		return nil, fmt.Errorf("USER_RATE_LIMIT: %w", err)
+	}
+	if err := c.SetPushRateLimit(getenv("PUSH_RATE_LIMIT")); err != nil {
+		return nil, fmt.Errorf("PUSH_RATE_LIMIT: %w", err)
 	}
 	return c, nil
 }

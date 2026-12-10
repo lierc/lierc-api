@@ -226,7 +226,7 @@ func TestSendRateLimitedLogged(t *testing.T) {
 	n := sendNotifier(t, refusedAddr(t))
 	n.Last["u1"] = time.Now()
 	n.Send(&Notification{User: "u1", Pref: &NotificationPref{EmailEnabled: true}, Messages: []*logger.LoggedMessage{highlight("c1", time.Now())}})
-	logs.mustContain(t, "not notifying u1: notified less than 10m0s ago")
+	logs.mustContain(t, "holding 1 message(s) for u1's email: emailed less than 10m0s ago")
 }
 
 // A pending notification whose user has opened a stream by the time it's

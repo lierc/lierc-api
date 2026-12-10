@@ -21,11 +21,17 @@ import (
 type Notifier struct {
 	Client        *http.Client
 	Notifications map[string]*Notification
-	Last          map[string]time.Time
-	Mu            *sync.Mutex
-	Limiter       *rate.Limiter
-	Config        *NotifierConfig
-	Queue         chan *logger.LoggedMessage
+	// Last is when each user was last emailed, LastPush last pushed to
+	// (the user and push rate limits)
+	Last     map[string]time.Time
+	LastPush map[string]time.Time
+	// held is what a rate limit held back, per user and method, until its
+	// window ends (hold, sendHeld)
+	held    map[heldKey]*Notification
+	Mu      *sync.Mutex
+	Limiter *rate.Limiter
+	Config  *NotifierConfig
+	Queue   chan *logger.LoggedMessage
 
 	// PushHTTP sends web pushes; nil means a client that refuses private
 	// addresses (newPushClient). Tests set it to reach httptest servers.
@@ -57,6 +63,10 @@ type Store interface {
 
 const DefaultUserRateLimit = 10 * time.Minute
 
+// DefaultPushRateLimit is how often a user may be pushed to without
+// PUSH_RATE_LIMIT.
+const DefaultPushRateLimit = 5 * time.Minute
+
 type NotifierConfig struct {
 	APIStats string
 	APIURL   string
@@ -70,32 +80,45 @@ type NotifierConfig struct {
 	SMTP          mail.Opts
 	Delay         time.Duration
 	UserRateLimit time.Duration
+	PushRateLimit time.Duration
 }
 
-// SetUserRateLimit sets how long to wait before notifying the same user
-// again, from a duration string as found in the USER_RATE_LIMIT env var. For
-// example: 30s, 10m, 1h. An empty value falls back to 10m.
+// SetUserRateLimit sets how long to wait before emailing the same user
+// again, from a duration string as found in the USER_RATE_LIMIT env var:
+// for example 30s, 10m, 1h. An empty value falls back to 10m.
 func (c *NotifierConfig) SetUserRateLimit(limit string) error {
-	limit = strings.TrimSpace(limit)
-
-	if limit == "" {
-		c.UserRateLimit = DefaultUserRateLimit
-		return nil
-	}
-
-	d, err := time.ParseDuration(limit)
-
+	d, err := parseRateLimit(limit, DefaultUserRateLimit)
 	if err != nil {
-		return fmt.Errorf("invalid user rate limit %s: %s", limit, err)
+		return err
 	}
-
-	if d < 0 {
-		return fmt.Errorf("user rate limit cannot be negative: %s", limit)
-	}
-
 	c.UserRateLimit = d
-
 	return nil
+}
+
+// SetPushRateLimit sets how long to wait before pushing to the same user
+// again, from PUSH_RATE_LIMIT; empty is 5m.
+func (c *NotifierConfig) SetPushRateLimit(limit string) error {
+	d, err := parseRateLimit(limit, DefaultPushRateLimit)
+	if err != nil {
+		return err
+	}
+	c.PushRateLimit = d
+	return nil
+}
+
+func parseRateLimit(limit string, def time.Duration) (time.Duration, error) {
+	limit = strings.TrimSpace(limit)
+	if limit == "" {
+		return def, nil
+	}
+	d, err := time.ParseDuration(limit)
+	if err != nil {
+		return 0, fmt.Errorf("invalid rate limit %s: %s", limit, err)
+	}
+	if d < 0 {
+		return 0, fmt.Errorf("rate limit cannot be negative: %s", limit)
+	}
+	return d, nil
 }
 
 // statsTimeout bounds one stream count, so a hung stream server can't
@@ -216,10 +239,22 @@ func (n *Notifier) Accumulate() {
 // Stop ends Accumulate, once it has handled the queue, and waits for it,
 // so call it only once Accumulate has been started, and after the
 // logger's Stop: a Notify after Stop panics.
-// Notifications waiting for their delay are not sent.
+// Notifications waiting for their delay, and messages a rate limit is
+// holding, are not sent (the held ones are counted in the log).
 func (n *Notifier) Stop() {
 	close(n.Queue)
 	<-n.accumulating
+	n.Mu.Lock()
+	held := 0
+	for _, h := range n.held {
+		h.Timer.Stop()
+		held += len(h.Messages)
+	}
+	n.held = nil
+	n.Mu.Unlock()
+	if held > 0 {
+		log.Printf("stopping: %d held message(s) not sent", held)
+	}
 }
 
 // accumulate handles one highlight. Errors are logged and the highlight
@@ -302,37 +337,165 @@ func (n *Notifier) GlobalRateLimit() bool {
 	return false
 }
 
-func (n *Notifier) RateLimit(user string) bool {
-	if n.UserRateLimit(user) {
-		log.Printf("not notifying %s: notified less than %s ago", user, n.userRateLimit())
+// via is a way to notify: email or web push, each with its own rate limit.
+type via int
+
+const (
+	viaEmail via = iota
+	viaPush
+)
+
+func (v via) String() string {
+	if v == viaEmail {
+		return "email"
+	}
+	return "web push"
+}
+
+type heldKey struct {
+	user string
+	via  via
+}
+
+func (n *Notifier) pushRateLimit() time.Duration {
+	if n.Config.PushRateLimit == 0 {
+		return DefaultPushRateLimit
+	}
+	return n.Config.PushRateLimit
+}
+
+// window is v's rate limit and when user was last notified by it (zero if
+// never). n.Mu must be held.
+func (n *Notifier) window(user string, v via) (time.Duration, time.Time) {
+	if v == viaEmail {
+		return n.userRateLimit(), n.Last[user]
+	}
+	return n.pushRateLimit(), n.LastPush[user]
+}
+
+// limited reports whether user was notified by v within its window, or
+// has messages held for it still to send (which anything new joins).
+func (n *Notifier) limited(user string, v via) bool {
+	n.Mu.Lock()
+	defer n.Mu.Unlock()
+	if n.held[heldKey{user, v}] != nil {
 		return true
 	}
-
-	if n.GlobalRateLimit() {
-		log.Printf("not notifying %s: global rate limit", user)
-		return true
-	}
-
-	return false
+	limit, last := n.window(user, v)
+	return !last.IsZero() && last.Add(limit).After(time.Now())
 }
 
 // Send notifies the user by email and every web push subscription they
-// have. Each method runs on its own, so one that fails, panics or hangs
-// doesn't stop the others being tried.
+// have. Email and push each have a rate limit (USER_RATE_LIMIT,
+// PUSH_RATE_LIMIT): what one holds back isn't dropped but held, and sent
+// with anything else held, as one email or push, when its window ends
+// (hold). The global rate limit applies to both.
 func (n *Notifier) Send(o *Notification) {
-	if !o.Pref.EmailEnabled && len(o.Pref.WebPushConfigs) == 0 {
+	email := o.Pref.EmailEnabled
+	push := len(o.Pref.WebPushConfigs) > 0
+	if !email && !push {
 		log.Printf("not notifying %s: email off and no web push subscriptions", o.User)
 		return
 	}
+	if email && n.limited(o.User, viaEmail) {
+		n.hold(o, viaEmail)
+		email = false
+	}
+	if push && n.limited(o.User, viaPush) {
+		n.hold(o, viaPush)
+		push = false
+	}
+	if email || push {
+		n.deliver(o, email, push)
+	}
+}
 
-	if n.RateLimit(o.User) {
+// hold keeps o's messages for user's v until v's window ends, then sends
+// them with anything else held for it (sendHeld).
+func (n *Notifier) hold(o *Notification, v via) {
+	k := heldKey{o.User, v}
+	n.Mu.Lock()
+	limit, last := n.window(o.User, v)
+	if n.held == nil {
+		n.held = map[heldKey]*Notification{}
+	}
+	h := n.held[k]
+	if h == nil {
+		h = &Notification{User: o.User}
+		n.held[k] = h
+		h.Timer = time.AfterFunc(time.Until(last.Add(limit)), func() { n.sendHeld(k) })
+	}
+	h.Pref = o.Pref
+	h.Messages = append(h.Messages, o.Messages...)
+	n.Mu.Unlock()
+	verb := "emailed"
+	if v == viaPush {
+		verb = "pushed"
+	}
+	log.Printf("holding %d message(s) for %s's %s: %s less than %s ago", len(o.Messages), o.User, v, verb, limit)
+}
+
+// sendHeld sends what's held for k, by the user's settings now (email may
+// have been turned off, or a push subscription removed, while it was
+// held), unless the user has relaychat open by now, so has seen it.
+func (n *Notifier) sendHeld(k heldKey) {
+	n.Mu.Lock()
+	h := n.held[k]
+	delete(n.held, k)
+	n.Mu.Unlock()
+	if h == nil {
+		return
+	}
+	not := func(why string) {
+		log.Printf("not sending %d held message(s) to %s by %s: %s", len(h.Messages), k.user, k.via, why)
+	}
+	if n.store != nil {
+		_, p, err := n.lookup(h.Messages[0].ConnectionId)
+		if err != nil {
+			not(err.Error())
+			return
+		}
+		h.Pref = p
+	}
+	email := k.via == viaEmail && h.Pref.EmailEnabled
+	push := k.via == viaPush && len(h.Pref.WebPushConfigs) > 0
+	switch {
+	case k.via == viaEmail && !email:
+		not("email off")
+		return
+	case k.via == viaPush && !push:
+		not("no web push subscriptions")
+		return
+	}
+	if streams := n.openStreams(k.user); streams > 0 {
+		not(fmt.Sprintf("%d open streams", streams))
+		return
+	}
+	log.Printf("sending %d held message(s) to %s by %s", len(h.Messages), k.user, k.via)
+	n.deliver(h, email, push)
+}
+
+// deliver sends o by email and/or web push now, each on its own, so one
+// that fails, panics or hangs doesn't stop the others being tried.
+func (n *Notifier) deliver(o *Notification, email, push bool) {
+	if n.GlobalRateLimit() {
+		log.Printf("not notifying %s: global rate limit", o.User)
 		return
 	}
 
-	// Recorded before sending, so the user rate limit holds while a slow
-	// send is still going.
+	// Recorded before sending, so the rate limits hold while a slow send
+	// is still going.
+	now := time.Now()
 	n.Mu.Lock()
-	n.Last[o.User] = time.Now()
+	if email {
+		n.Last[o.User] = now
+	}
+	if push {
+		if n.LastPush == nil {
+			n.LastPush = map[string]time.Time{}
+		}
+		n.LastPush[o.User] = now
+	}
 	n.Mu.Unlock()
 
 	var wg sync.WaitGroup
@@ -355,11 +518,13 @@ func (n *Notifier) Send(o *Notification) {
 		}()
 	}
 
-	if o.Pref.EmailEnabled {
+	if email {
 		attempt("email", "email", func() bool { return n.sendEmail(o) })
 	}
-	for _, c := range o.Pref.WebPushConfigs {
-		attempt("webpush", "web push to "+c.Endpoint, func() bool { return n.sendWebPush(o, c) })
+	if push {
+		for _, c := range o.Pref.WebPushConfigs {
+			attempt("webpush", "web push to "+c.Endpoint, func() bool { return n.sendWebPush(o, c) })
+		}
 	}
 	wg.Wait()
 }
