@@ -1,6 +1,8 @@
 package logger
 
 import (
+	"strings"
+
 	"github.com/lierc/lierc/pkg/ircwire"
 )
 
@@ -36,6 +38,12 @@ func (k logKind) String() string {
 // the channel name status messages are stored under
 const statusChannel = "status"
 
+// isChannel reports whether name is a channel's: it starts with one of the
+// usual channel types (#, &, + or !); a nick can't.
+func isChannel(name string) bool {
+	return name != "" && strings.ContainsRune("#&+!", rune(name[0]))
+}
+
 func logType(m *ircwire.IRCMessage) logKind {
 	switch m.Command {
 	case "TAGMSG":
@@ -46,8 +54,17 @@ func logType(m *ircwire.IRCMessage) logKind {
 		}
 		return logPass
 
-	case "PRIVMSG", "JOIN", "PART", "TOPIC", "MODE":
+	case "PRIVMSG", "JOIN", "PART", "TOPIC":
 		return logTarget
+
+	// a channel's mode goes in the channel; a user mode (the target is
+	// a nick: the server opering us, our own +ix) in the status window,
+	// not a conversation named after the nick
+	case "MODE":
+		if len(m.Params) > 0 && isChannel(m.Params[0]) {
+			return logTarget
+		}
+		return logStatus
 
 	case "NOTICE":
 		if m.Direct {
