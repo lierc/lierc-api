@@ -20,25 +20,25 @@ func TestStatusCandidatesAndPruneStatusBatch(t *testing.T) {
 		msgRow(t, d, i, "c1", a, "#a", "x", false, false, "2020-01-01")
 	}
 	for i := int64(7); i <= 9; i++ {
-		msgRow(t, d, i, "c1", a, "status", "x", false, false, "2020-01-01")
+		msgRow(t, d, i, "c1", a, "*", "x", false, false, "2020-01-01")
 	}
 
 	got, err := d.StatusCandidates(ctx, 2, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []db.StatusWindow{{Connection: "c1", Channel: "status"}}; !reflect.DeepEqual(got, want) {
+	if want := []db.StatusWindow{{Connection: "c1", Channel: "*"}}; !reflect.DeepEqual(got, want) {
 		t.Errorf("StatusCandidates = %v, want %v", got, want)
 	}
 	if got, err = d.StatusCandidates(ctx, 2, []string{"nope"}); err != nil || len(got) != 0 {
 		t.Errorf("StatusCandidates(nope) = %v, %v", got, err)
 	}
 
-	b, ok, err := d.PruneStatusBatch(ctx, "c1", "status", 1, 5)
+	b, ok, err := d.PruneStatusBatch(ctx, "c1", "*", 1, 5)
 	if err != nil || !ok || b.FirstID != 7 || b.LastID != 8 || b.Count != 2 {
 		t.Errorf("PruneStatusBatch = %+v, %v, %v", b, ok, err)
 	}
-	if _, ok, err = d.PruneStatusBatch(ctx, "c1", "status", 1, 5); err != nil || ok {
+	if _, ok, err = d.PruneStatusBatch(ctx, "c1", "*", 1, 5); err != nil || ok {
 		t.Errorf("PruneStatusBatch again = %v, %v, want false", ok, err)
 	}
 }
@@ -53,9 +53,9 @@ func TestStatusCandidatesOnlyStatusWindows(t *testing.T) {
 	testenv.AddConnection(t, d, "c2", a, "{}")
 	id := int64(1)
 	for _, w := range []struct{ conn, channel string }{
-		{"c1", "#a"}, {"c1", "bob"}, {"c1", "status"}, {"c1", "*status"}, {"c1", "*.example.net"},
+		{"c1", "#a"}, {"c1", "bob"}, {"c1", "status"}, {"c1", "*"}, {"c1", "*status"}, {"c1", "*.example.net"},
 		{"c1", "statuses"}, {"c1", "#*status"}, {"c1", "_status"}, {"c1", "status_"}, {"c1", "%status"},
-		{"c2", "#a"}, {"c2", "status"},
+		{"c2", "#a"}, {"c2", "*"},
 	} {
 		for range 5 {
 			msgRow(t, d, id, w.conn, a, w.channel, "x", false, false, "2020-01-01")
@@ -67,8 +67,8 @@ func TestStatusCandidatesOnlyStatusWindows(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []db.StatusWindow{
-		{Connection: "c1", Channel: "*.example.net"}, {Connection: "c1", Channel: "*status"},
-		{Connection: "c1", Channel: "status"}, {Connection: "c2", Channel: "status"},
+		{Connection: "c1", Channel: "*"}, {Connection: "c1", Channel: "*.example.net"},
+		{Connection: "c1", Channel: "*status"}, {Connection: "c2", Channel: "*"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("StatusCandidates = %v, want %v", got, want)
@@ -126,7 +126,7 @@ func TestStatusCandidatesBoundaries(t *testing.T) {
 	testenv.AddConnection(t, d, "c1", a, "{}")
 	old, fresh := "2020-01-01", "2099-01-01"
 	for i := int64(21); i <= 23; i++ { // one past keep
-		msgRow(t, d, i, "c1", a, "status", "x", false, false, old)
+		msgRow(t, d, i, "c1", a, "*", "x", false, false, old)
 	}
 	for i := int64(31); i <= 32; i++ { // exactly keep
 		msgRow(t, d, i, "c1", a, "*exact", "x", false, false, old)
@@ -145,7 +145,7 @@ func TestStatusCandidatesBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []db.StatusWindow{{Connection: "c1", Channel: "*fresh"}, {Connection: "c1", Channel: "*many"}, {Connection: "c1", Channel: "status"}}
+	want := []db.StatusWindow{{Connection: "c1", Channel: "*"}, {Connection: "c1", Channel: "*fresh"}, {Connection: "c1", Channel: "*many"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("StatusCandidates = %v, want %v", got, want)
 	}

@@ -89,7 +89,7 @@ func TestWindowsConnections(t *testing.T) {
 	d := newDB(t)
 	id := 1
 	for _, conn := range []string{"c1", "c2"} {
-		for _, ch := range []string{"#a", "status", "*status"} {
+		for _, ch := range []string{"#a", "*", "*status"} {
 			for i := 0; i < 5; i++ {
 				d.insert(id, conn, ch, old.Add(time.Duration(id)*time.Minute))
 				id++
@@ -102,7 +102,7 @@ func TestWindowsConnections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []Window{{Connection: "c1", Channel: "*status"}, {Connection: "c1", Channel: "status"}}
+	want := []Window{{Connection: "c1", Channel: "*"}, {Connection: "c1", Channel: "*status"}}
 	if !reflect.DeepEqual(cs, want) {
 		t.Fatalf("candidates %+v, want %+v", cs, want)
 	}
@@ -129,14 +129,14 @@ func TestWindowsConnections(t *testing.T) {
 func TestPrune(t *testing.T) {
 	d := newDB(t)
 	for i := 1; i <= 10; i++ {
-		d.insert(i, "c1", "status", old.Add(time.Duration(i)*time.Minute))
+		d.insert(i, "c1", "*", old.Add(time.Duration(i)*time.Minute))
 	}
 	o := opts()
 	cs, err := Windows(context.Background(), d.store, o)
 	if err != nil {
 		t.Fatal(err)
 	}
-	st := Window{Connection: "c1", Channel: "status"}
+	st := Window{Connection: "c1", Channel: "*"}
 	if !reflect.DeepEqual(cs, []Window{st}) {
 		t.Fatalf("candidates %+v", cs)
 	}
@@ -157,15 +157,15 @@ func TestPrune(t *testing.T) {
 		got = append(got, b)
 	}
 	want := []Batch{
-		{"c1", "status", 1, 2, 2},
-		{"c1", "status", 3, 4, 2},
-		{"c1", "status", 5, 6, 2},
-		{"c1", "status", 7, 7, 1},
+		{"c1", "*", 1, 2, 2},
+		{"c1", "*", 3, 4, 2},
+		{"c1", "*", 5, 6, 2},
+		{"c1", "*", 7, 7, 1},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("dropped %+v, want %+v", got, want)
 	}
-	if ids := d.logIDs("c1", "status"); !reflect.DeepEqual(ids, []int{8, 9, 10}) {
+	if ids := d.logIDs("c1", "*"); !reflect.DeepEqual(ids, []int{8, 9, 10}) {
 		t.Fatalf("log ids %v", ids)
 	}
 }
@@ -179,7 +179,7 @@ func TestPruneRefuses(t *testing.T) {
 		t.Errorf("non-status window: %v", err)
 	}
 	for _, o := range []Options{{Keep: 0, Batch: 2}, {Keep: 3, Batch: 0}} {
-		st := Window{Connection: "c1", Channel: "status"}
+		st := Window{Connection: "c1", Channel: "*"}
 		if _, _, err := Prune(context.Background(), d.store, st, o); err == nil || !strings.HasPrefix(err.Error(), "prune: keep (") {
 			t.Errorf("%+v: %v", o, err)
 		}
@@ -200,19 +200,19 @@ func TestWindows(t *testing.T) {
 	}
 	// a status window with no more than Keep messages
 	for i := 0; i < o.Keep; i++ {
-		d.insert(id, "c1", "status", old.Add(time.Duration(id)*time.Minute))
+		d.insert(id, "c1", "*", old.Add(time.Duration(id)*time.Minute))
 		id++
 	}
 	// one with one more, all recent: age doesn't count
 	for i := 0; i < o.Keep+1; i++ {
-		d.insert(id, "c2", "status", fresh.Add(time.Duration(id)*time.Minute))
+		d.insert(id, "c2", "*", fresh.Add(time.Duration(id)*time.Minute))
 		id++
 	}
 	cs, err := Windows(context.Background(), d.store, o)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(cs, []Window{{Connection: "c2", Channel: "status"}}) {
+	if !reflect.DeepEqual(cs, []Window{{Connection: "c2", Channel: "*"}}) {
 		t.Fatalf("candidates %+v", cs)
 	}
 }
@@ -250,5 +250,15 @@ func TestStarNamesAreStatus(t *testing.T) {
 	}
 	if n := d.count(`SELECT count(*) FROM logs`); n != 6 {
 		t.Fatalf("%d log rows left, want 3 per name", n)
+	}
+}
+
+// The status window is "*"; a nick named status is a conversation like any
+// other, never pruned.
+func TestStatusIsStar(t *testing.T) {
+	for ch, want := range map[string]bool{"*": true, "*status": true, "*.example.net": true, "status": false, "#status": false, "bob": false} {
+		if got := IsStatus(ch); got != want {
+			t.Errorf("IsStatus(%q) = %v, want %v", ch, got, want)
+		}
 	}
 }

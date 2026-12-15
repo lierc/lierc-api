@@ -13,16 +13,13 @@ import (
 	"github.com/lierc/lierc-api/internal/db"
 )
 
-// statusChannel is the channel name the logger uses for status windows.
-const statusChannel = "status"
-
 // IsStatus reports whether a channel is connection noise rather than a
-// conversation: the status window, or a name starting with * (ZNC's
-// *status and other modules, server notices like *.freenode.net), which no
-// nick can start with. Their old messages are deleted. db's
-// StatusCandidates selects the same names in SQL.
+// conversation: the status window ("*", as the logger stores it), or a
+// name starting with * (ZNC's *status and other modules, server notices
+// like *.freenode.net), which no nick can start with. Their old messages
+// are deleted.
 func IsStatus(channel string) bool {
-	return channel == statusChannel || strings.HasPrefix(channel, "*")
+	return strings.HasPrefix(channel, "*")
 }
 
 type Options struct {

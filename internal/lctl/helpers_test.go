@@ -101,8 +101,8 @@ func (h *harness) user(name string) string { return testenv.AddUser(h.t, h.db, n
 // conn adds a connection with a log, seen and private row.
 func (h *harness) conn(id, user, config string) {
 	testenv.AddConnection(h.t, h.db, id, user, config)
-	h.exec(`INSERT INTO logs (channel_id, time, message) VALUES (test_channel_id($1, 'status'), now(), '{}')`, id)
-	h.exec(`INSERT INTO seen_markers (channel_id, message_id) VALUES (test_channel_id($1, 'status'), 1)`, id)
+	h.exec(`INSERT INTO logs (channel_id, time, message) VALUES (test_channel_id($1, '*'), now(), '{}')`, id)
+	h.exec(`INSERT INTO seen_markers (channel_id, message_id) VALUES (test_channel_id($1, '*'), 1)`, id)
 	h.exec(`INSERT INTO private_chats (connection_id, nick, time) VALUES ($1, 'someone', now())`, id)
 }
 

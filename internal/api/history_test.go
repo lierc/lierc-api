@@ -122,6 +122,20 @@ func TestChannelEventsRoutes(t *testing.T) {
 	e.want("/connection/c1/channel/%23a/events/abc", a, 400, `{"status":"error","error":"event id must be a number"}`)
 }
 
+// The status window is stored as "*"; until the UI asks for it by that name,
+// "status" is answered as "*" too (as are seen markers set on it).
+func TestStatusWindowAlias(t *testing.T) {
+	e := setup(t)
+	a := testenv.AddUser(t, e.db, "alice")
+	testenv.AddConnection(t, e.db, "c1", a, "{}")
+	for i := int64(1); i <= 3; i++ {
+		e.msg(i, "c1", a, "*", "x", false, false, "2020-01-01")
+	}
+	e.wantIDs("/connection/c1/channel/%2A/events", a, 3, 2, 1)
+	e.wantIDs("/connection/c1/channel/*/events", a, 3, 2, 1)
+	e.wantIDs("/connection/c1/channel/status/events", a, 3, 2, 1)
+}
+
 func TestLastRoute(t *testing.T) {
 	e := setup(t)
 	a := testenv.AddUser(t, e.db, "alice")

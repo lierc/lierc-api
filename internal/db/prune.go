@@ -33,7 +33,7 @@ below AS (
 )`
 
 // statusCandidates lists the status windows (the channel names prune's
-// IsStatus accepts: status, and any starting with *) with a message older
+// IsStatus accepts: any starting with *, the status window * included) with a message older
 // than their newest $1 = keep. A window with at least keep messages has a
 // keep'th newest, through logs (channel_id, id DESC); one older message is
 // all it takes, so nothing is counted.
@@ -44,7 +44,7 @@ CROSS JOIN LATERAL (
 	SELECT id FROM logs WHERE channel_id = p.id
 	ORDER BY id DESC OFFSET $1::int - 1 LIMIT 1
 ) k
-WHERE (p.channel = 'status' OR left(p.channel, 1) = '*')
+WHERE left(p.channel, 1) = '*'
 AND EXISTS (SELECT 1 FROM logs WHERE channel_id = p.id AND id < k.id LIMIT 1)`
 
 // StatusCandidates lists the status windows (of conns, when not empty)

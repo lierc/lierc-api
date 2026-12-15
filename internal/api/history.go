@@ -45,7 +45,14 @@ func eventID(w http.ResponseWriter, r *http.Request) (int32, bool) {
 // channel is the {channel} path value, lowercased with strings.ToLower, as
 // lierc's logger stores channel names.
 func channel(r *http.Request) string {
-	return strings.ToLower(pathText(r, "channel"))
+	name := strings.ToLower(pathText(r, "channel"))
+	// the status window is stored as "*" (0014); until every open UI asks
+	// for it by that name, "status" means it too. Drop this afterwards: it
+	// hides a conversation with a nick named status.
+	if name == "status" {
+		return "*"
+	}
+	return name
 }
 
 // logSince is what a reconnecting stream missed: every message above

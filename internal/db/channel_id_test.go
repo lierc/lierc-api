@@ -304,8 +304,8 @@ func readsFixture(t *testing.T, d *db.DB) string {
 		log("c1", "#b", fmt.Sprint("hello bee ", i), false)
 	}
 	for i := range 3 {
-		log("c1", "status", fmt.Sprint("welcome one ", i), false)
-		log("c2", "status", fmt.Sprint("welcome two ", i), false)
+		log("c1", "*", fmt.Sprint("welcome one ", i), false)
+		log("c2", "*", fmt.Sprint("welcome two ", i), false)
 	}
 	if err := d.SetSeen(ctx, a, "c1", "#a", 10); err != nil {
 		t.Fatal(err)

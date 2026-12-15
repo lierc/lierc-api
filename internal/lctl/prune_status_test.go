@@ -8,7 +8,7 @@ import (
 
 // seedStatus adds users and connections c1 and c2, each with 10 old
 // messages in #a and then 10 in its status window (ids come in insertion
-// order: c1 #a 1-10, c2 #a 11-20, c1 status 21-30, c2 status 31-40), and
+// order: c1 #a 1-10, c2 #a 11-20, c1 * 21-30, c2 * 31-40), and
 // returns the user.
 func seedStatus(h *harness) string {
 	u := h.user("ann")
@@ -16,8 +16,8 @@ func seedStatus(h *harness) string {
 	insertConn(h, "c2", u, cfg)
 	addOld(h, u, "c1", "#a", 10)
 	addOld(h, u, "c2", "#a", 10)
-	addOld(h, u, "c1", "status", 10)
-	addOld(h, u, "c2", "status", 10)
+	addOld(h, u, "c1", "*", 10)
+	addOld(h, u, "c2", "*", 10)
 	return u
 }
 
@@ -36,8 +36,8 @@ func TestPruneStatusDryRun(t *testing.T) {
 	t.Log("\n" + h.out())
 	// no counts: a dry run only says which status windows have old
 	// messages to delete
-	h.has("c1 status to delete\n", "would delete from 1 status window(s)\n", "run again with --delete to do it\n")
-	h.lacks("#a", "c2", "c1 status 2", "deleted\n")
+	h.has("c1 * to delete\n", "would delete from 1 status window(s)\n", "run again with --delete to do it\n")
+	h.lacks("#a", "c2", "c1 * 2", "deleted\n")
 	if n := h.count(`SELECT count(*) FROM logs`); n != 40 {
 		t.Errorf("%d log rows after a dry run, want 40", n)
 	}
@@ -67,13 +67,13 @@ func TestPruneStatusDeletesStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Log("\n" + h.out())
-	h.has("c1 status 21-23 3 deleted\n", "c1 status 24-26 3 deleted\n", "c1 status 27-27 1 deleted\n",
-		"c2 status 31-33 3 deleted\n", "c2 status 37-37 1 deleted\n", "deleted 14 status message(s)\n")
+	h.has("c1 * 21-23 3 deleted\n", "c1 * 24-26 3 deleted\n", "c1 * 27-27 1 deleted\n",
+		"c2 * 31-33 3 deleted\n", "c2 * 37-37 1 deleted\n", "deleted 14 status message(s)\n")
 	h.lacks("#a", "block(s)", "moved")
 	if n := h.count(`SELECT count(*) FROM logs_v WHERE channel = '#a'`); n != 20 {
 		t.Errorf("%d #a rows, want all 20", n)
 	}
-	if n := h.count(`SELECT count(*) FROM logs_v WHERE channel = 'status'`); n != 6 {
+	if n := h.count(`SELECT count(*) FROM logs_v WHERE channel = '*'`); n != 6 {
 		t.Errorf("%d status rows left, want 3 each", n)
 	}
 }
@@ -135,7 +135,7 @@ func TestPruneStatusMaxBatches(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.has("stopped: --max-batches 2 reached\n", "deleted 6 status message(s)\n")
-	if n := h.count(`SELECT count(*) FROM logs_v WHERE channel = 'status'`); n != 14 {
+	if n := h.count(`SELECT count(*) FROM logs_v WHERE channel = '*'`); n != 14 {
 		t.Errorf("%d status rows left, want 14", n)
 	}
 }
@@ -146,20 +146,20 @@ func TestPruneStatusConnection(t *testing.T) {
 	if err := h.run("prune-status", "--keep", "3", "--batch", "3", "--connection", "c1"); err != nil {
 		t.Fatal(err)
 	}
-	h.has("c1 status to delete\n")
+	h.has("c1 * to delete\n")
 	h.lacks("c2")
 	if err := h.run("prune-status", "--delete", "--keep", "3", "--batch", "3", "--connection", "c1", "--pause", "0"); err != nil {
 		t.Fatal(err)
 	}
-	if n := h.count(`SELECT count(*) FROM logs_v WHERE connection_id = 'c2' AND channel = 'status'`); n != 10 {
+	if n := h.count(`SELECT count(*) FROM logs_v WHERE connection_id = 'c2' AND channel = '*'`); n != 10 {
 		t.Errorf("c2 has %d status rows, want 10", n)
 	}
 	// both, with a repeated id listed once
 	if err := h.run("prune-status", "--delete", "--keep", "3", "--batch", "3", "--connection", "c1,c2,c2", "--pause", "0"); err != nil {
 		t.Fatal(err)
 	}
-	h.has("c2 status 31-33 3 deleted\n", "deleted 7 status message(s)\n")
-	if n := h.count(`SELECT count(*) FROM logs_v WHERE channel = 'status'`); n != 6 {
+	h.has("c2 * 31-33 3 deleted\n", "deleted 7 status message(s)\n")
+	if n := h.count(`SELECT count(*) FROM logs_v WHERE channel = '*'`); n != 6 {
 		t.Errorf("%d status rows left, want 3 each", n)
 	}
 }
@@ -218,7 +218,7 @@ func TestPruneStatusIgnoresAge(t *testing.T) {
 		age  string
 	}{{"c1", "10 days"}, {"c2", "1 hour"}} {
 		h.exec(`INSERT INTO logs (channel_id, time, message)
-		  SELECT test_channel_id($1, 'status'), now() - $2::interval + g * interval '1 second', '{}' FROM generate_series(1, 10) g`,
+		  SELECT test_channel_id($1, '*'), now() - $2::interval + g * interval '1 second', '{}' FROM generate_series(1, 10) g`,
 			w.conn, w.age)
 	}
 	if err := h.run("prune-status", "--delete", "--keep", "3", "--batch", "3", "--pause", "0"); err != nil {
@@ -237,11 +237,11 @@ func TestPruneStatusDefaultKeep(t *testing.T) {
 	h := newHarness(t)
 	u := h.user("ann")
 	insertConn(h, "c1", u, cfg)
-	addOld(h, u, "c1", "status", 1600)
+	addOld(h, u, "c1", "*", 1600)
 	if err := h.run("prune-status", "--delete", "--connection", "c1", "--pause", "0"); err != nil {
 		t.Fatal(err)
 	}
-	h.has("c1 status 1-500 500 deleted\n", "c1 status 501-600 100 deleted\n", "deleted 600 status message(s)\n")
+	h.has("c1 * 1-500 500 deleted\n", "c1 * 501-600 100 deleted\n", "deleted 600 status message(s)\n")
 	if n := h.count(`SELECT count(*) FROM logs_v WHERE connection_id = 'c1'`); n != 1000 {
 		t.Errorf("%d messages left in log, want 1000", n)
 	}
@@ -284,8 +284,8 @@ func TestPruneStatusSkipsDeletedConnection(t *testing.T) {
 	if err := h.run("prune-status", "--delete", "--keep", "3", "--batch", "3", "--pause", "0"); err != nil {
 		t.Fatal(err)
 	}
-	h.has("skipped c1 status: deleted meanwhile\n", "c2 status 31-33 3 deleted\n", "deleted 7 status message(s)\n")
-	if n := h.count(`SELECT count(*) FROM logs_v WHERE connection_id = 'c1' AND channel = 'status'`); n != 10 {
+	h.has("skipped c1 *: deleted meanwhile\n", "c2 * 31-33 3 deleted\n", "deleted 7 status message(s)\n")
+	if n := h.count(`SELECT count(*) FROM logs_v WHERE connection_id = 'c1' AND channel = '*'`); n != 10 {
 		t.Errorf("c1 has %d status rows, want 10 untouched", n)
 	}
 }

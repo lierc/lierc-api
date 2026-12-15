@@ -35,8 +35,9 @@ func (k logKind) String() string {
 	return "unknown"
 }
 
-// the channel name status messages are stored under
-const statusChannel = "status"
+// the channel name status messages are stored under: "*", which no nick or
+// channel can be (a nick named status has its own conversation)
+const statusChannel = "*"
 
 // isChannel reports whether name is a channel's: it starts with one of the
 // usual channel types (#, &, + or !); a nick can't.

@@ -96,7 +96,7 @@ func (a *api) setPreference(w http.ResponseWriter, r *http.Request, user string)
 // setSeen records the body's message id as the last one seen in
 // {channel}.
 func (a *api) setSeen(w http.ResponseWriter, r *http.Request, user, id string) {
-	channel := strings.ToLower(pathText(r, "channel"))
+	channel := channel(r)
 	body, ok := readBody(w, r)
 	if !ok || tooLong(w, channel, 64, "channel name is too long") {
 		return
